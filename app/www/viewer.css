@@ -1,0 +1,235 @@
+/* viewer.css — просмотрщик v2. Палитра и размеры — DESIGN.md §3–4. Шрифт PT Sans из www/fonts. */
+@font-face { font-family: "PT Sans"; src: url("fonts/PT_Sans-Web-Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; }
+@font-face { font-family: "PT Sans"; src: url("fonts/PT_Sans-Web-Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; }
+@font-face { font-family: "PT Sans"; src: url("fonts/PT_Sans-Web-Italic.ttf") format("truetype"); font-weight: 400; font-style: italic; }
+@font-face { font-family: "PT Sans Narrow"; src: url("fonts/PT_Sans-Narrow-Web-Regular.ttf") format("truetype"); font-weight: 400; }
+@font-face { font-family: "PT Sans Narrow"; src: url("fonts/PT_Sans-Narrow-Web-Bold.ttf") format("truetype"); font-weight: 700; }
+
+:root {
+  --ink: #16283A; --ink2: #5B6876; --line: #D3DAE0; --bg: #EEF1F3; --surface: #FFFFFF;
+  --mark: #F2C200; --mark-bg: rgba(242, 194, 0, .25); --mark-txt: #6B5600; --err: #B3261E;
+  --right: 340px; --gap: 8px;
+  --c-base: #C9B79C; --c-spri: #4C8BC9; --c-rain: #3BA272; --c-thaw: #E8873A; --c-unattr: #7D5BA6;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 15px/1.35 "PT Sans", sans-serif; font-variant-numeric: tabular-nums lining-nums;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+/* --- каркас ----------------------------------------------------------------------------------------- */
+.vw-app { display: grid; grid-template-columns: minmax(0, 1fr) var(--right); height: 100vh; }
+.vw-left { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.vw-top { flex: none; height: 48px; display: flex; align-items: center; gap: 16px; padding: 0 16px 0 12px; }
+.vw-top-spacer { flex: 1; }
+.vw-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column;
+  background: var(--surface); margin: 0 var(--gap) var(--gap) var(--gap); padding: 8px 0 8px 0;
+}
+.vw-right {
+  display: flex; flex-direction: column; min-height: 0; background: var(--surface);
+  margin: var(--gap) var(--gap) var(--gap) 0; border-left: 1px solid var(--line);
+}
+
+/* --- верхняя строка ---------------------------------------------------------------------------------- */
+.vw-select {
+  height: 32px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); padding: 0 8px;
+  font-size: 18px; font-weight: 700; cursor: pointer;
+}
+.vw-river { max-width: 300px; }
+.vw-yearnav { display: flex; align-items: center; gap: 4px; }
+.vw-year { width: 84px; text-align: center; }
+.vw-icon-btn {
+  width: 32px; height: 32px; border: 1px solid transparent; background: transparent; border-radius: 3px; cursor: pointer;
+  font-size: 13px; color: var(--ink2);
+}
+.vw-icon-btn:hover { border-color: var(--line); color: var(--ink); background: var(--surface); }
+.vw-link-btn { border: 0; background: none; padding: 4px 2px; cursor: pointer; color: var(--ink); text-decoration: underline;
+  text-decoration-color: var(--line); text-underline-offset: 3px; }
+.vw-link-btn:hover { text-decoration-color: var(--ink); }
+
+/* сегменты (окно года, набор снега, базис) */
+.vw-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; background: var(--surface); }
+.vw-seg-btn { border: 0; background: transparent; padding: 4px 10px; cursor: pointer; color: var(--ink2); min-width: 30px; }
+.vw-seg-btn + .vw-seg-btn { border-left: 1px solid var(--line); }
+.vw-seg-btn[aria-checked="true"], .vw-seg-btn[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.vw-seg-btn:focus-visible { outline-offset: -3px; outline-color: var(--mark); }
+.vw-mode .vw-seg-btn { padding: 4px 12px; }
+
+/* --- таблица долей (она же легенда) ------------------------------------------------------------------- */
+.vw-table-wrap { flex: none; padding: 0 12px 4px 12px; }
+.vw-shares { border-collapse: collapse; width: auto; margin-left: 32px; }
+.vw-shares td { min-width: 84px; }
+.vw-shares th, .vw-shares td { padding: 1px 8px; text-align: right; white-space: nowrap; }
+.vw-shares thead th { font: 13px/1.3 "PT Sans Narrow", sans-serif; color: var(--ink2); font-weight: 400; padding-bottom: 3px;
+  border-bottom: 1px solid var(--line); }
+.vw-shares tbody th { text-align: left; font-weight: 400; color: var(--ink2); padding-left: 0; padding-right: 16px; }
+.vw-shares td { font-size: 15px; }
+.vw-shares .vw-sum { border-left: 1px solid var(--line); }
+.vw-shares tr.vw-diff td { color: var(--ink2); }
+.vw-shares tr.vw-prevrow td, .vw-shares tr.vw-prevrow th { color: var(--ink2); border-top: 1px dashed var(--line); }
+.vw-shares td.vw-chg { font-weight: 700; }
+.vw-sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+/* --- гидрограф ------------------------------------------------------------------------------------------ */
+.vw-hydro-wrap { position: relative; flex: 1 1 0; min-height: 300px; }
+#hydro { position: absolute; inset: 0; }
+.vw-app.is-busy #hydro img, .vw-app.is-busy .vw-panel img { opacity: .45; transition: opacity .15s; }
+.shiny-output-error-validation { color: var(--ink); font-size: 15px; padding: 24px 56px; max-width: 640px; }
+.recalculating { opacity: 1; }
+#hydro.recalculating img, .vw-panel .recalculating img { opacity: .45; transition: opacity .15s; }
+
+/* строка под графиком / панель пометки */
+.vw-under { flex: none; padding: 4px 12px 0 44px; min-height: 52px; }
+.vw-hover { font-size: 15px; display: flex; flex-wrap: wrap; gap: 0 16px; min-height: 40px; align-content: flex-start; }
+.vw-hover-empty { color: var(--ink2); }
+.vw-hover-ev { color: var(--ink2); }
+.vw-ok { color: var(--ink); font-weight: 700; }
+.vw-sel { background: var(--mark-bg); border-left: 3px solid var(--mark); padding: 8px 12px 8px 12px; }
+.vw-sel-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 6px; }
+.vw-muted { color: var(--ink2); }
+.vw-sel-now { font-size: 15px; }
+.vw-sel-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.vw-choice { border: 1px solid var(--ink2); background: var(--surface); border-radius: 14px; padding: 2px 12px; cursor: pointer; }
+.vw-choice[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.vw-sel-row { display: flex; gap: 8px; align-items: center; }
+.vw-comment { flex: 1; min-width: 160px; height: 32px; border: 1px solid var(--ink2); border-radius: 3px; padding: 0 8px; background: #fff; }
+.vw-sel .vw-note, .vw-sel .vw-error { margin: 6px 0 0 0; }
+
+/* переключатели панелей */
+.vw-toggles { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 44px; border-top: 1px solid var(--line); }
+.vw-toggles-lab { color: var(--ink2); font-size: 15px; }
+.vw-toggle { border: 1px solid var(--line); background: var(--surface); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
+.vw-toggle::before { content: "▸ "; color: var(--ink2); }
+.vw-toggle[aria-pressed="true"] { border-color: var(--ink); }
+.vw-toggle[aria-pressed="true"]::before { content: "▾ "; color: var(--ink); }
+.vw-panel { flex: none; border-top: 1px solid var(--line); padding-top: 4px; }
+
+/* --- кнопки ---------------------------------------------------------------------------------------------- */
+.vw-btn { height: 34px; padding: 0 14px; border: 1px solid var(--ink); background: var(--surface); color: var(--ink);
+  border-radius: 3px; cursor: pointer; white-space: nowrap; }
+.vw-btn:hover:not(:disabled) { background: var(--bg); }
+.vw-btn-main { font-weight: 700; }
+.vw-btn-main.is-dirty, .vw-sel .vw-btn-main { background: var(--ink); color: #fff; }
+.vw-btn-main.is-dirty:hover, .vw-sel .vw-btn-main:hover { background: #24405c; }
+.vw-btn:disabled { border-color: var(--line); color: var(--ink2); cursor: default; }
+
+/* --- правая колонка ----------------------------------------------------------------------------------- */
+.vw-tabs { flex: none; display: flex; height: 40px; border-bottom: 1px solid var(--line); padding: 0 8px; }
+.vw-tab { border: 0; background: none; padding: 0 12px; cursor: pointer; color: var(--ink2); border-bottom: 2px solid transparent;
+  margin-bottom: -1px; }
+.vw-tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 700; }
+.vw-tabpanel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.vw-tab-ann { overflow-y: auto; padding: 8px 12px; }
+.vw-params-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 12px 8px 14px; }
+.vw-group { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 13px; margin: 8px 0 0 0; }
+.vw-group::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.vw-param { position: relative; padding: 3px 0 0 0; }
+.vw-param::before { content: ""; position: absolute; left: -14px; top: 4px; bottom: 2px; width: 3px; background: transparent; }
+.vw-param.is-dirty::before { background: var(--ink); }
+.vw-param.is-dirty .vw-param-name { font-weight: 700; }
+.vw-param-head { display: flex; align-items: center; gap: 3px; min-height: 22px; }
+.vw-param-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vw-param-val { font-weight: 700; white-space: nowrap; }
+.vw-unit { font-weight: 400; color: var(--ink2); font-size: 13px; }
+.vw-help:focus-visible { outline: none; }
+.vw-param.is-disabled .vw-param-val, .vw-param.is-disabled .vw-param-name { color: var(--ink2); font-weight: 400; }
+.vw-inline-check { display: inline-flex; align-items: center; gap: 3px; color: var(--ink2); margin-right: 4px; font-size: 13px; white-space: nowrap; }
+.vw-q, .vw-reset1 {
+  flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink2); font-size: 13px; line-height: 18px; padding: 0; cursor: pointer; text-align: center;
+}
+.vw-q:hover, .vw-reset1:hover { border-color: var(--ink); color: var(--ink); }
+.vw-reset1 { border-color: transparent; font-size: 15px; }
+
+/* ползунок: засечка умолчания, утолщённый участок Ф3 */
+.vw-range { position: relative; height: 22px; }
+.vw-range-track { position: absolute; left: 7px; right: 7px; top: 0; bottom: 0; pointer-events: none; }
+.vw-range-f3 { position: absolute; top: 9px; height: 4px; background: #A9B4BE; border-radius: 2px; }
+.vw-range-def { position: absolute; top: 4px; width: 2px; height: 14px; margin-left: -1px; background: var(--ink2); }
+.vw-slider { -webkit-appearance: none; appearance: none; position: relative; width: 100%; height: 22px; margin: 0; background: transparent; cursor: pointer; }
+.vw-slider::-webkit-slider-runnable-track { height: 2px; background: var(--line); }
+.vw-slider::-moz-range-track { height: 2px; background: var(--line); }
+.vw-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--ink);
+  border: 2px solid #fff; box-sizing: border-box; margin-top: -6px; box-shadow: 0 0 0 1px var(--ink); }
+.vw-slider::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--ink); border: 2px solid #fff; }
+.vw-slider:disabled { cursor: default; }
+.vw-slider:disabled::-webkit-slider-thumb { background: var(--ink2); box-shadow: 0 0 0 1px var(--ink2); }
+.vw-slider:focus-visible { outline-offset: 0; }
+
+.vw-snowset, .vw-baserow, .vw-checkrow { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-top: 4px; }
+.vw-snowset .vw-param-name { flex: 0 0 auto; }
+.vw-own { color: var(--ink2); font-size: 13px; white-space: nowrap; order: 5; flex-basis: 100%; text-align: right; margin-top: -4px; }
+.vw-snowset { flex-wrap: wrap; }
+.vw-snowset .vw-seg { margin-left: auto; }
+.vw-baserow .vw-seg { flex: 0 0 auto; }
+.vw-baserow .vw-q { margin-left: auto; }
+/* выбор фильтра базиса: строка «фильтр [название ▾] техническое имя ? ↺» */
+.vw-methodrow { position: relative; display: flex; align-items: center; gap: 6px; min-height: 30px; margin-top: 2px; }
+.vw-methodrow .vw-param-name { flex: 0 0 auto; }
+.vw-method-select { flex: 1 1 auto; min-width: 0; height: 26px; border: 1px solid var(--line); border-radius: 3px;
+  background: var(--surface); padding: 0 4px; cursor: pointer; }
+.vw-method-select:disabled { color: var(--ink2); cursor: default; }
+.vw-methodrow .vw-code { margin-left: 0; white-space: nowrap; }
+.vw-methodrow::before { content: ""; position: absolute; left: -14px; top: 4px; bottom: 4px; width: 3px; background: transparent; }
+.vw-methodrow.is-dirty::before { background: var(--ink); }
+.vw-methodrow.is-dirty .vw-param-name { font-weight: 700; }
+.vw-methodrow.is-disabled .vw-param-name { color: var(--ink2); }
+.vw-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; flex: 1; }
+.vw-check input, .vw-inline-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ink); }
+.vw-checkrow.is-dirty .vw-check { font-weight: 700; }
+.vw-note { color: var(--ink2); font-size: 13px; margin: 2px 0; }
+
+/* блок «Пересчитать» */
+.vw-recalc { flex: none; border-top: 1px solid var(--line); padding: 8px 16px 10px 16px; background: var(--surface); }
+.vw-status { font-size: 13px; color: var(--ink2); min-height: 18px; display: flex; gap: 8px; }
+.vw-status.is-dirty { color: var(--ink); }
+.vw-status #vw-status-text { flex: 1; }
+.vw-ms { color: var(--ink2); white-space: nowrap; }
+.vw-btnrow { display: flex; gap: 8px; margin: 6px 0 4px 0; }
+.vw-btnrow #vw-recalc { flex: 1; }
+.vw-error { color: var(--err); font-size: 13px; margin: 4px 0; }
+.vw-recalc .vw-checkrow { min-height: 24px; margin-top: 0; }
+
+/* --- пометки -------------------------------------------------------------------------------------------- */
+.vw-empty { color: var(--ink2); }
+.vw-ann-list { list-style: none; margin: 0; padding: 0; }
+.vw-ann { border-bottom: 1px solid var(--line); padding: 6px 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; }
+.vw-ann-go { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 2px 4px; cursor: pointer; display: flex; flex-wrap: wrap; gap: 0 8px; }
+.vw-ann-go:hover { background: var(--bg); }
+.vw-ann-active { background: var(--mark-bg); }
+.vw-ann-num { font-weight: 700; color: var(--mark-txt); }
+.vw-ann-what { font-weight: 700; }
+.vw-ann-comment { flex-basis: 100%; color: var(--ink2); font-size: 13px; white-space: pre-wrap; }
+.vw-ann-del { font-size: 13px; color: var(--ink2); }
+.vw-ann-confirm, .vw-ann-params { flex-basis: 100%; display: flex; align-items: center; gap: 8px; padding: 4px; font-size: 13px; flex-wrap: wrap; }
+.vw-ann-confirm .vw-btn, .vw-ann-params .vw-btn { height: 28px; padding: 0 10px; font-size: 13px; }
+.vw-ann-del-yes { border-color: var(--err); color: var(--err); }
+
+/* --- справка -------------------------------------------------------------------------------------------- */
+.vw-help { position: absolute; left: 0; top: 48px; bottom: 0; width: 520px; max-width: 100%; z-index: 20; background: var(--surface);
+  border-right: 1px solid var(--line); border-top: 1px solid var(--line); display: flex; flex-direction: column; }
+.vw-help-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 8px 20px; border-bottom: 1px solid var(--line); }
+.vw-help-head h2 { font-size: 18px; margin: 0; }
+.vw-help-body { flex: 1; overflow-y: auto; padding: 8px 20px 40px 20px; }
+.vw-help-body h3 { font-size: 18px; margin: 20px 0 8px 0; }
+.vw-help-body h4 { font-size: 15px; margin: 16px 0 4px 0; }
+.vw-help-body p { margin: 6px 0; }
+.vw-help-toc { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 4px 0 8px 0; border-bottom: 1px solid var(--line); }
+.vw-help-toc a { color: var(--ink); }
+.vw-help-param { border-top: 1px solid var(--line); margin-top: 12px; }
+.vw-help-param.is-target { background: linear-gradient(90deg, var(--mark-bg), transparent 60%); }
+.vw-code { font: 13px "PT Sans Narrow", sans-serif; color: var(--ink2); margin-left: 8px; font-weight: 400; }
+.vw-dl { display: grid; grid-template-columns: 112px 1fr; gap: 4px 12px; margin: 4px 0; }
+.vw-dl dt { color: var(--ink2); font-size: 13px; padding-top: 2px; }
+.vw-dl dd { margin: 0; }
+.vw-dl dd div + div { margin-top: 4px; }
+
+/* --- подсказка ----------------------------------------------------------------------------------------- */
+.vw-tip { position: fixed; z-index: 100; max-width: 300px; background: var(--ink); color: #fff; font-size: 13px; line-height: 1.35;
+  padding: 6px 9px; border-radius: 3px; pointer-events: none; }

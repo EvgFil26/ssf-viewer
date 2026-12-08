@@ -1,0 +1,9 @@
+app/annotations/*.csv
+app/annotations/*.tmp
+.Rhistory
+.RData
+.Rproj.user/
+rsconnect/
+Thumbs.db
+desktop.ini
+.DS_Store

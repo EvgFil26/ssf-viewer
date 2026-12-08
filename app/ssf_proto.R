@@ -1,0 +1,1029 @@
+# =====================================================================
+# ssf_proto.R (v9) — прототип расчленения суточного гидрографа «SSF + модель снеготаяния»
+#   (модель A″ + лаг талой воды по подъёму события, настраиваемый; выбор фильтра базиса)
+# v9 против v8 (копия v8 — params9/ssf_proto_v8_final.R):
+#   лаг L = min(TAU_MAX, max(lag_min, ceiling(lag_k · (пик − начало)))); lag_k (был константой LAG_RISE_K) и
+#   lag_min (новый, 5 сут — вариант F1b из params9) видны пользователю;
+#   половодье у события, начавшегося после схода снега, — только при доле талой воды ms >= SOFT_LO
+#   (вариант F2b; скрытый .spring_ms = FALSE — как v8);
+#   base_method — фильтр базиса B0: lynehollick | chapman | boughton | jakeman | maxwell (как grwat::gr_baseflow),
+#   параметры filter_k, filter_c, filter_aq.
+#   v8 воспроизводится побитово: ssf_params(lag_min = 0, .spring_ms = FALSE).
+#   expand — раздвижение границ пиков нижнего уровня σ (три варианта НИР, гл. 3.2): "qmin" — до минимумов Q в
+#   соседних впадинах (умолчание, как прежде) | "lxx" — до максимумов второй производной в соседних впадинах |
+#   "none" — без раздвижения (границы — нули второй производной, «чистый» SSF). При "lxx" и "none" быстрый сток
+#   между событиями делится в день минимума Q: спад — цвет предыдущего события, подъём — следующего.
+# ---------------------------------------------------------------------
+# Чистые функции на базовом R: без глобальных переменных, путей, source, печати и записи файлов.
+# Открытые функции:
+#   ssf_params()    — параметры (10 видимых пользователю, переключатели, константы) с описанием в attr "description";
+#   ssf_snow()      — модель снега degree-day: Melt, Hsnow, Rain;
+#   ssf_tree()      — дерево Уиткина (прямоугольники узлов) по кускам ряда;
+#   ssf_events()    — значимые события, лаг талой воды события, генезис (правило порядка, мягкая зона);
+#   ssf_baseflow()  — базис: "B0" фильтр по всему ряду (base_method) | "B2c" предел скорости 5 %/сут;
+#   ssf_separate()  — всё вместе, выход в формате grwat::gr_separate() + Qunattr.
+# Источник алгоритма — ssf_feature/aprime2 (конфигурация CFG_A2F), ssf_feature/aprime,
+# ssf_final/ssf_separation.r. Отличия от A″:
+#   1) два исправления дерева (см. .ssf_layers и .ssf_realign), отключаемые недокументированными
+#      параметрами .fix_lxx и .fix_match (только для тестов регрессии);
+#   2) лаг талой воды L — у каждого события свой: окно талой воды [начало − L, пик],
+#      L = min(TAU_MAX, max(lag_min, ceiling(lag_k · (пик − начало)))); в A″ — один τ_m, оцениваемый по всему ряду
+#      (результат зависел от длины ряда). Прежнее поведение — недокументированный параметр .tau:
+#      .tau = "series" — τ_m по ряду (регрессия с A″), .tau = число — один лаг на все события;
+#   3) порог таяния по умолчанию равен t_thresh (набор 2: оба 1 °C, как прежде) и следует за ним
+#      при правке списка параметров после создания (.ssf_t_melt, .ssf_resolve_params);
+#   4) правило порядка выключается order_rule = FALSE.
+# Правки по ревью reports/review_proto.md (зам. 5, 6, 9) результат при параметрах по умолчанию не меняют —
+# tests/test_proto_v8_frozen.R: identical() с params8/ssf_proto_v8.R (наборы 1–3, B0/B2c, 5 рек).
+# Внутренние функции — с префиксом .ssf_.
+# =====================================================================
+
+# --- Параметры ---------------------------------------------------------------------------------
+# snow_set: набор модели снега (умолчание 2 — предварительное решение автора 12.11.2026): 1 — mf 1, T_THRESH 1, T_MELT 0;
+#   2 — 3, 1, = t_thresh; 3 — 1.5, 0, 1. Явно заданные mf / t_thresh / t_melt заменяют значения набора;
+#   t_melt = NULL — «как в наборе» (в наборах 1 и 3 — их t_melt; в наборе 2 — порог таяния равен t_thresh).
+#   Набор 2 без явного t_melt: в p$t_melt — число (= t_thresh на момент создания), а скрытый признак
+#   .t_melt_auto хранит это же число; пока p$t_melt не изменён, порог таяния СЛЕДУЕТ за t_thresh и после
+#   создания (p$t_thresh <- 0, modifyList(ssf_params(), list(t_thresh = 0)) — как ssf_params(t_thresh = 0)).
+#   Согласование — .ssf_resolve_params() в ssf_separate и ssf_snow.
+# base: "B0" — фильтр Лайна–Холлика по ряду (умолчание) | "B2c" — внутри верхних событий базис растёт
+#   и спадает не быстрее 5 % в сутки (SPEC A″, п. 2).
+# order_rule: правило порядка генезиса (после начала половодья t_on — оттепель -> половодье, после схода
+#   снега — дождь/смеш.; на суточном ряду Qthaw -> Qspri после t_on). FALSE — правило не применяется.
+# Недокументированные: .tau — лаг талой воды (NULL — по подъёму события; число — один лаг на все события;
+#   "series" — τ_m по ряду, как A″); .fix_lxx, .fix_match — исправления дерева (тесты регрессии).
+.ssf_expand_modes <- function() c("qmin", "lxx", "none")
+.ssf_base_methods <- function() c("lynehollick", "chapman", "boughton", "jakeman", "maxwell")
+.ssf_snow_sets <- function() list(`1` = list(mf = 1, t_thresh = 1, t_melt = 0), `2` = list(mf = 3, t_thresh = 1, t_melt = NULL),
+                                  `3` = list(mf = 1.5, t_thresh = 0, t_melt = 1))
+ssf_params <- function(snow_set = 2, base = "B0", base_method = "lynehollick", expand = "qmin", ...) {
+  sets <- .ssf_snow_sets()
+  if (length(snow_set) != 1 || !as.character(snow_set) %in% names(sets)) stop("snow_set должен быть 1, 2 или 3")
+  base <- match.arg(base, c("B0", "B2c"))
+  base_method <- match.arg(base_method, .ssf_base_methods())
+  expand <- match.arg(expand, .ssf_expand_modes())
+  s <- sets[[as.character(snow_set)]]
+  p <- list(
+    # видимые пользователю (10)
+    mf = s$mf, t_thresh = s$t_thresh,
+    sig_levels = 10, noise_k = 35, filter_a = 0.925, noinput_frac = 0.1, rain_sum_p = 5,
+    spring_first_day = 60, lag_k = 1, lag_min = 5,
+    # переключатели до решения автора
+    snow_set = as.integer(snow_set), base = base, order_rule = TRUE, base_method = base_method, expand = expand,
+    # дополнительные: порог таяния (NULL — равен t_thresh); параметры однопроходных фильтров базиса (как в grwat)
+    t_melt = s$t_melt, filter_k = 0.975, filter_c = 0.05, filter_aq = -0.5,
+    # константы
+    SIGMA_MIN = 2, SIGMA_MAX = 40, NUM_SIGMAS = 60, GAP_MAX = 30, SEG_MIN = 90,
+    WY_MIN_FROM = 715L, WY_MIN_TO = 915L, WY_FALLBACK = 815L,
+    SPRING_LAST_DAY = 182, SNOW_MIN = 10, SNOW_EPS = 1, MELT_MIN = 1, MELT_DAY = 0.01,
+    THAW_MELT_SHARE = 0.5, SPRING_REC_K = 0.8, RAIN_WIN = 3, TAU_MAX = 60,
+    SOFT_LO = 0.4, SOFT_HI = 0.6, G_B2C = 0.05,
+    FILTER_PASSES = 3, FILTER_PAD = 30, LXX_EPS_REL = 1e-10, LXX_EPS_ABS = 1e-12,
+    # недокументированные: лаг (прежние режимы, тесты регрессии) и исправления дерева
+    .tau = NULL, .fix_lxx = TRUE, .fix_match = TRUE, .spring_ms = TRUE,
+    # скрытый признак «t_melt следует за t_thresh» (набор 2 без явного t_melt): число, равное p$t_melt при создании
+    .t_melt_auto = NA_real_)
+  dots <- list(...)
+  if (length(dots)) {
+    if (is.null(names(dots)) || any(!nzchar(names(dots)))) stop("все параметры должны быть заданы по имени")
+    if ("tau" %in% names(dots))
+      stop("параметр tau удалён: лаг талой воды берётся по подъёму каждого события ",
+           "(окно [начало − L, пик], L = длина подъёма, не больше TAU_MAX)")
+    if ("LAG_RISE_K" %in% names(dots)) stop("параметр LAG_RISE_K переименован в lag_k (теперь виден пользователю)")
+    if (".t_melt_auto" %in% names(dots)) stop("параметр .t_melt_auto служебный и не задаётся")
+    if ("t_melt" %in% names(dots) && is.null(dots$t_melt)) dots$t_melt <- NULL   # NULL — как в наборе
+    bad <- setdiff(names(dots), names(p))
+    if (length(bad)) stop("неизвестные параметры: ", paste(bad, collapse = ", "))
+    if (length(dots)) p <- utils::modifyList(p, dots, keep.null = TRUE)
+  }
+  if (is.null(p$t_melt)) { p$t_melt <- p$t_thresh; p$.t_melt_auto <- p$t_thresh }   # набор 2: один порог T0
+  class(p) <- c("ssf_params", "list")
+  .ssf_check_params(p)
+  follow <- !is.na(p$.t_melt_auto)
+  set_note <- function(v_set, v) if (isTRUE(v == v_set)) "" else sprintf("; задано %g", v)
+  desc <- data.frame(
+    name = c("mf", "t_thresh", "sig_levels", "noise_k", "filter_a", "noinput_frac", "rain_sum_p",
+             "spring_first_day", "lag_k", "lag_min",
+             "snow_set", "base", "order_rule", "base_method", "expand", "t_melt", "filter_k", "filter_c", "filter_aq",
+             "SIGMA_MIN", "SIGMA_MAX", "NUM_SIGMAS", "GAP_MAX", "SEG_MIN", "WY_MIN_FROM..WY_MIN_TO",
+             "SPRING_LAST_DAY", "SNOW_MIN", "SNOW_EPS", "MELT_MIN", "THAW_MELT_SHARE", "SPRING_REC_K",
+             "RAIN_WIN", "TAU_MAX", "SOFT_LO..SOFT_HI", "G_B2C", "FILTER_PASSES, FILTER_PAD",
+             "LXX_EPS_REL, LXX_EPS_ABS", "noise floor"),
+    meaning = c("коэффициент стаивания",
+                if (follow) "температурный порог T0: при T <= t_thresh осадки копятся снегом, выше — жидкие и снег тает (t_melt = t_thresh)"
+                else sprintf("температурный порог осадков: при T <= t_thresh осадки копятся снегом, выше — жидкие; снег тает при T > t_melt (%g °C)", p$t_melt),
+                "значимость: пик живёт не меньше стольких уровней σ (σmax/σmin >= 1.66 при 10)",
+                "значимость: максимум Q пика > noise_k * median|dQ| гидрологического года",
+                "параметр фильтра базиса a (base_method lynehollick и chapman): больше — базис ниже и глаже",
+                "«снег без воды»: таяние + дождь на подъёме < max(MELT_MIN, noinput_frac * Hsnow)",
+                "жидкие осадки на подъёме: неснеговое событие — дождевой паводок, иначе смеш./спад (Qunattr)",
+                "с этого дня года подъём при снеге без воды в модели — половодье, раньше — оттепель",
+                "лаг талой воды: окно поступления талой воды продлевается назад от начала события на lag_k длин его подъёма",
+                "наименьший лаг талой воды (окно не вырождается у событий с коротким подъёмом); не больше TAU_MAX",
+                "набор снега 1/2/3 (mf, t_thresh, t_melt) — до решения автора",
+                "базис: B0 фильтр по ряду / B2c предел скорости 5 %/сут — до решения автора",
+                "правило порядка генезиса (после t_on оттепель -> половодье) — до решения автора",
+                "фильтр базиса B0 (как grwat::gr_baseflow): lynehollick, chapman — параметр filter_a, 3 прохода; maxwell — filter_k; boughton — filter_k, filter_c; jakeman — filter_k, filter_c, filter_aq (один проход)",
+                "раздвижение границ пиков нижнего уровня σ: qmin — до минимумов Q в соседних впадинах; lxx — до максимумов второй производной в соседних впадинах; none — без раздвижения (нули второй производной)",
+                paste0("порог таяния: снег тает mf·(T − t_melt) при T > t_melt; не задан (NULL) — как в наборе ",
+                       "(набор 2 — равен t_thresh и следует за ним), задан — свой порог",
+                       if (follow) "; сейчас следует за t_thresh" else "; сейчас задан отдельно"),
+                "коэффициент истощения базиса k (фильтры maxwell, boughton, jakeman)",
+                "параметр C (фильтры boughton, jakeman): больше — базис выше",
+                "параметр aq (фильтр jakeman)",
+                "минимальный масштаб σ", "максимальный масштаб σ", "число уровней σ (геометрическая сетка)",
+                "пропуски Q не длиннее — интерполируются, длиннее — ряд режется", "минимальная длина куска ряда",
+                "граница гидрологического года — день минимума Q в окне 15.07–15.09 (нет данных — 15.08)",
+                "день года, до которого ищется весенний максимум снегозапаса t*",
+                "меньший максимум снегозапаса — половодья в году нет", "снега нет (сход снега)",
+                "мм талой воды на подъёме — событие снеговое", "доля таяния для оттепели и позднего половодья",
+                "слой старого события под новым другого генезиса спадает не медленнее этой доли в сутки",
+                "окно дождя до начала подъёма",
+                "предел лага талой воды", "мягкая зона по доле таяния ms",
+                "предел скорости базиса B2c (grwat center)", "проходы фильтра и отражение на краях",
+                "ноль Lxx: |Lxx| <= max(REL * max|Lxx|, ABS * max|Q| * ||G''||_1)",
+                "порог шума — median|dQ| гидрологического года"),
+    units = c("мм/°C/сут", "°C", "уровней σ", "безразм.", "безразм.", "безразм.", "мм", "день года", "безразм.", "сут",
+              "—", "—", "—", "—", "—", "°C", "безразм.", "безразм.", "безразм.", "сут", "сут", "—", "сут", "сут", "день года", "день года", "мм", "мм", "мм", "безразм.",
+              "1/сут", "сут", "сут", "безразм.", "1/сут", "—", "безразм.", "м³/с"),
+    default = c(sprintf("%g (набор %d)%s", s$mf, as.integer(snow_set), set_note(s$mf, p$mf)),
+                sprintf("%g (набор %d)%s", s$t_thresh, as.integer(snow_set), set_note(s$t_thresh, p$t_thresh)),
+                "10", "35", "0.925", "0.1", "5", "60", "1", "5",
+                as.character(as.integer(snow_set)), "B0", "TRUE", "lynehollick", "qmin",
+                paste0(if (is.null(s$t_melt)) "NULL (= t_thresh)" else sprintf("%g (набор %d)", s$t_melt, as.integer(snow_set)),
+                       if (follow) "" else if (is.null(s$t_melt) || p$t_melt != s$t_melt) sprintf("; задано %g", p$t_melt) else ""),
+                "0.975", "0.05", "-0.5",
+                "2", "40", "60", "30", "90", "окно 15.07–15.09", "182", "10", "1", "1", "0.5",
+                "0.8", "3", "60", "0.4–0.6", "0.05", "3, 30", "1e-10, 1e-12", "—"),
+    kind = c(rep("пользователь", 10), rep("переключатель", 5), rep("дополнительный", 4), rep("константа", 5), "из ряда",
+             rep("константа", 12), "из ряда"),
+    stringsAsFactors = FALSE)
+  attr(p, "description") <- desc
+  p
+}
+# Проверка значений параметров (в ssf_params и повторно в ssf_separate — после правки списка вручную)
+.ssf_check_params <- function(p) {
+  num1 <- function(nm, lo = -Inf, hi = Inf) {
+    v <- p[[nm]]
+    if (!is.numeric(v) || length(v) != 1 || is.na(v) || v < lo || v > hi)
+      stop(sprintf("параметр %s должен быть числом в [%g, %g]", nm, lo, hi), call. = FALSE)
+  }
+  num1("mf", 0); num1("t_thresh", -10, 10); if (!is.null(p$t_melt)) num1("t_melt", -10, 10); num1("sig_levels", 1, 59)
+  num1("noise_k", 0); num1("filter_a", 0, 1); num1("noinput_frac", 0, 1); num1("rain_sum_p", 0)
+  num1("spring_first_day", 1, 366)
+  num1("filter_k", 0, 1); num1("filter_c", 0); num1("filter_aq", -1, 1)
+  if (!is.character(p$base_method) || length(p$base_method) != 1 || !p$base_method %in% .ssf_base_methods())
+    stop("параметр base_method должен быть одним из: ", paste(.ssf_base_methods(), collapse = ", "), call. = FALSE)
+  if (!is.character(p$expand) || length(p$expand) != 1 || !p$expand %in% .ssf_expand_modes())
+    stop("параметр expand должен быть одним из: ", paste(.ssf_expand_modes(), collapse = ", "), call. = FALSE)
+  if (!is.character(p$base) || length(p$base) != 1 || !p$base %in% c("B0", "B2c"))
+    stop("параметр base должен быть B0 или B2c", call. = FALSE)
+  if (!is.logical(p$order_rule) || length(p$order_rule) != 1 || is.na(p$order_rule))
+    stop("параметр order_rule должен быть TRUE или FALSE", call. = FALSE)
+  v <- p$lag_k
+  if (!is.numeric(v) || length(v) != 1 || !is.finite(v) || v <= 0)
+    stop("параметр lag_k должен быть конечным числом > 0 (лаг L = min(TAU_MAX, max(lag_min, ceiling(lag_k · подъём))))", call. = FALSE)
+  v <- p$TAU_MAX
+  if (!is.numeric(v) || length(v) != 1 || !is.finite(v) || v < 0)
+    stop("параметр TAU_MAX должен быть конечным числом >= 0 (предел лага талой воды, сут)", call. = FALSE)
+  num1("lag_min", 0)
+  if (!is.null(p$.tau) && !identical(p$.tau, "series")) num1(".tau", 0, p$TAU_MAX)
+  invisible(TRUE)
+}
+# Порог таяния, согласованный с t_thresh: набор 2 без явного t_melt (p$t_melt не менялся после создания) —
+# t_melt = t_thresh; p$t_melt удалён (NULL) — как в наборе snow_set; иначе — p$t_melt.
+.ssf_t_melt <- function(p) {
+  auto <- p$.t_melt_auto
+  if (is.null(p$t_melt)) {
+    s <- .ssf_snow_sets()[[as.character(p$snow_set)]]$t_melt
+    return(if (is.null(s)) p$t_thresh else s)
+  }
+  if (!is.null(auto) && !is.na(auto) && isTRUE(p$t_melt == auto)) p$t_thresh else p$t_melt
+}
+.ssf_resolve_params <- function(p) {
+  tm <- .ssf_t_melt(p)
+  follow <- if (is.null(p$t_melt)) is.null(.ssf_snow_sets()[[as.character(p$snow_set)]]$t_melt) else
+    !is.null(p$.t_melt_auto) && !is.na(p$.t_melt_auto) && isTRUE(p$t_melt == p$.t_melt_auto)
+  p$t_melt <- tm
+  p$.t_melt_auto <- if (follow) tm else NA_real_
+  p
+}
+
+# --- Мелочи -----------------------------------------------------------------------------------
+# Линейная интерполяция пропусков не длиннее maxgap (края — ближайшим значением)
+.ssf_fill_gaps <- function(x, maxgap = Inf) {
+  ok <- !is.na(x)
+  if (all(ok) || !any(ok)) return(x)
+  y <- stats::approx(which(ok), x[ok], xout = seq_along(x), rule = 2)$y
+  if (is.finite(maxgap)) {
+    r <- rle(!ok); len <- rep(r$lengths, r$lengths)
+    y[!ok & len > maxgap] <- NA
+  }
+  y
+}
+.ssf_gen2col <- function() c("Snowmelt Flood" = "Qspri", "Rainfall Flood" = "Qrain",
+                             "Winter Thaw (Early)" = "Qthaw", "Winter Thaw (Late)" = "Qthaw")
+.ssf_fast_df <- function(...) {
+  x <- list(...); attr(x, "row.names") <- .set_row_names(length(x[[1]])); class(x) <- "data.frame"; x
+}
+# Календарные части дат одним вызовом (без format() в циклах)
+.ssf_dateparts <- function(Date) {
+  lt <- as.POSIXlt(Date)
+  list(yy = lt$year + 1900L, mon = lt$mon + 1L, md = (lt$mon + 1L) * 100L + lt$mday, doy = lt$yday + 1L)
+}
+
+# --- Фильтр Лайна–Холлика (повтор grwat::gr_baseflow; совпадение с grwat 0.1 до 1e-13) ----------
+.ssf_bf_pad <- function(q, padding) {
+  n <- length(q)
+  if (padding <= 0) return(q)
+  c(rev(q[2:(padding + 1)]), q, rev(q[(n - padding):(n - 1)]))
+}
+.ssf_bf_recursive <- function(q, a, padding, passes, method) {
+  Q <- .ssf_bf_pad(q, padding); n <- length(Q); Qf <- numeric(n)
+  b0 <- 1L; b1 <- n; delta <- 1L
+  c1 <- if (method == "lynehollick") a else (3 * a - 1) / (3 - a)
+  for (pass in seq_len(passes)) {
+    Qf[b0] <- Q[b0]; Qb <- numeric(n)
+    if (n > 1) for (i in seq(b0 + delta, b1, by = delta)) {
+      j <- i - delta
+      Qf[i] <- if (method == "lynehollick") c1 * Qf[j] + 0.5 * (Q[i] - Q[j]) * (1 + a)
+               else c1 * Qf[j] + 2 * (Q[i] - a * Q[j]) / (3 - a)
+      Qb[i] <- if (Qf[i] > 0) Q[i] - Qf[i] else Q[i]
+    }
+    tmp <- b0; b0 <- b1; b1 <- tmp; delta <- -delta
+    Q <- Qb
+  }
+  Q[(padding + 1):(n - padding)]
+}
+.ssf_bf_singlepass <- function(q, k, C, aq, padding, method) {
+  Q <- .ssf_bf_pad(q, padding); n <- length(Q); Qb <- numeric(n); Qb[1] <- Q[1]
+  if (n > 1) for (i in 2:n) {
+    v <- switch(method,
+                maxwell  = Qb[i - 1] * k / (2 - k) + Q[i] * (1 - k) / (2 - k),
+                boughton = Qb[i - 1] * k / (1 + C) + Q[i] * C / (1 + C),
+                jakeman  = Qb[i - 1] * k / (1 + C) + (Q[i] + aq * Q[i - 1]) * C / (1 + C))
+    Qb[i] <- if (v > Q[i]) Q[i] else v
+  }
+  Qb[(padding + 1):(n - padding)]
+}
+# Ряд режется на куски без NA; каждый кусок фильтруется отдельно (как grwat)
+.ssf_lh_filter <- function(Q, a = 0.925, k = 0.975, C = 0.05, aq = -0.5, passes = 3, padding = 30,
+                           method = "lynehollick") {
+  method <- match.arg(method, .ssf_base_methods())
+  out <- as.numeric(Q); r <- rle(!is.na(out))
+  ends <- cumsum(r$lengths); starts <- ends - r$lengths + 1
+  for (s in which(r$values)) {
+    idx <- starts[s]:ends[s]; q <- out[idx]
+    pad <- min(as.integer(padding), max(length(q) - 2L, 0L))
+    out[idx] <- if (method %in% c("lynehollick", "chapman")) .ssf_bf_recursive(q, a, pad, passes, method)
+                else .ssf_bf_singlepass(q, k, C, aq, pad, method)
+  }
+  out
+}
+
+# --- Модель снега -----------------------------------------------------------------------------
+# Degree-day (Е. Рец): снег копится при T <= t_thresh, тает mf * (T - t_melt). Пропуски T
+# интерполируются (края — ближайшим значением), пропуски P = 0.
+ssf_snow <- function(Temp, Prec, params = ssf_params()) {
+  if (length(Temp) != length(Prec)) stop("Temp и Prec разной длины")
+  if (!any(!is.na(Temp))) stop("в ряду нет ни одного значения температуры")
+  Temp <- .ssf_fill_gaps(as.numeric(Temp)); Prec <- ifelse(is.na(Prec), 0, as.numeric(Prec))
+  acc <- Prec * (Temp <= params$t_thresh)
+  balance <- cumsum(acc - params$mf * pmax(Temp - .ssf_t_melt(params), 0))   # t_melt согласован с t_thresh (набор 2)
+  Hsnow <- balance - cummin(pmin(balance, 0))
+  data.frame(Melt = acc - diff(c(0, Hsnow)), Hsnow = Hsnow, Rain = Prec * (Temp > params$t_thresh))
+}
+
+# --- Куски ряда и scale-space -------------------------------------------------------------------
+# Непрерывные куски после интерполяции пропусков <= GAP_MAX сут, длиной >= SEG_MIN
+.ssf_segments <- function(Q, p) {
+  q <- .ssf_fill_gaps(Q, p$GAP_MAX)
+  r <- rle(!is.na(q)); ends <- cumsum(r$lengths); starts <- ends - r$lengths + 1
+  k <- which(r$values & r$lengths >= p$SEG_MIN)
+  Map(c, starts[k], ends[k])
+}
+# Ядро G'' с нулевой суммой, обрезка ±ceiling(4σ)
+.ssf_kernel <- function(sigma, half) {
+  xs <- -half:half
+  g <- exp(-xs^2 / (2 * sigma^2)) / (sigma * sqrt(2 * pi))
+  k <- ((xs^2 - sigma^2) / (sigma^4)) * g
+  k - sum(k) * g / sum(g)
+}
+# Lxx на всех σ одним умножением (зеркальное продолжение); attr "knorm" — ||G''_σ||_1
+.ssf_lxx <- function(signal, sigmas) {
+  n <- length(signal)
+  halves <- pmin(ceiling(4 * sigmas), n - 1); H <- max(halves)
+  E <- stats::embed(c(rev(utils::head(signal, H)), signal, rev(utils::tail(signal, H))), 2 * H + 1)
+  K <- vapply(seq_along(sigmas), function(j) {
+    h <- halves[j]; k <- numeric(2 * H + 1)
+    k[(H - h + 1):(H + h + 1)] <- .ssf_kernel(sigmas[j], h); k
+  }, numeric(2 * H + 1))
+  out <- E %*% K
+  attr(out, "knorm") <- colSums(abs(K))
+  out
+}
+# Интервалы между сменами знака Lxx на каждом σ. Ноль: |Lxx| <= max(eps_rel * max|Lxx_σ|, thr_abs_σ).
+# Исправление 1 (.fix_lxx): thr_abs_σ = LXX_EPS_ABS * max|Q| * ||G''_σ||_1 — порог от масштаба сигнала.
+# Ошибка округления свёртки не больше ~ (2H+1)·ε·max|Q|·max|k| ≈ 1e-13·max|Q|·||k||_1, поэтому у
+# постоянного ряда весь Lxx — ноль (один интервал «Valley», пиков нет). В A″ порог был только
+# относительным (1e-10·max|Lxx|), и на постоянном ряде он относителен к самому шуму.
+.ssf_layers <- function(ss, eps_rel, thr_abs) {
+  n <- nrow(ss)
+  lapply(seq_len(ncol(ss)), function(j) {
+    x <- ss[, j]; s <- sign(x)
+    thr <- max(eps_rel * max(abs(x)), thr_abs[j])
+    if (thr > 0) s[abs(x) <= thr] <- 0
+    nz <- s != 0
+    if (!any(nz)) s[] <- 1 else {
+      idx <- cummax(seq_len(n) * nz); idx[idx == 0] <- which(nz)[1]; s <- s[idx]
+    }
+    b <- c(1, which(diff(s) != 0), n)
+    .ssf_fast_df(left = b[-length(b)], right = b[-1], center = (b[-length(b)] + b[-1]) / 2,
+                 type = ifelse(s[b[-1]] < 0, "Peak", "Valley"))
+  })
+}
+# Границы пиков нижнего слоя — минимумы Q в соседних Valley
+.ssf_expand_qmin <- function(layer1, Q) {
+  n <- length(Q); m <- nrow(layer1)
+  xmin <- rep(NA_real_, m); xmax <- rep(NA_real_, m)
+  for (i in which(layer1$type == "Valley")) {
+    L <- max(1, floor(layer1$left[i])); R <- min(n, ceiling(layer1$right[i]))
+    if (layer1$left[i] <= 2 || layer1$right[i] >= n - 1 || L > R) {
+      xmin[i] <- layer1$left[i]; xmax[i] <- layer1$right[i]; next
+    }
+    idx <- which(Q[L:R] == min(Q[L:R])) + L - 1
+    xmin[i] <- min(idx); xmax[i] <- max(idx)
+  }
+  for (i in which(layer1$type == "Peak")) {
+    xmin[i] <- if (i == 1) 1 else if (!is.na(xmax[i - 1])) xmax[i - 1] else layer1$right[i - 1]
+    xmax[i] <- if (i == m) n else if (!is.na(xmin[i + 1])) xmin[i + 1] else layer1$left[i + 1]
+  }
+  xmin[is.na(xmin)] <- layer1$left[is.na(xmin)]
+  xmax[is.na(xmax)] <- layer1$right[is.na(xmax)]
+  if (layer1$type[1] == "Valley") xmin[1] <- 1
+  if (layer1$type[m] == "Valley") xmax[m] <- n
+  list(xmin = xmin, xmax = xmax)
+}
+
+# --- Дерево интервалов ----------------------------------------------------------------------------
+# Узлы слоя j-1 (st) -> интервалы слоя j (cur) по наибольшему перекрытию, тот же тип в приоритете
+.ssf_match_overlap <- function(st, cur) {
+  m <- nrow(cur)
+  kl <- findInterval(st$left, cur$left); kr <- findInterval(st$right, cur$left, left.open = TRUE)
+  kl <- pmax(kl, 1); kr <- pmin(pmax(kr, kl), m)
+  a <- rep(seq_along(st$left), kr - kl + 1)
+  kk <- sequence(kr - kl + 1) + rep(kl, kr - kl + 1) - 1L
+  ov <- pmin(st$right[a], cur$right[kk]) - pmax(st$left[a], cur$left[kk])
+  score <- ifelse(ov > 0, ov + ifelse(cur$type[kk] == st$type[a], 1e6, 0), ov - 1e6)
+  o <- order(a, -score); best <- o[!duplicated(a[o])]
+  a <- a[best]; k <- kk[best]
+  o <- order(k, a); list(a = a[o], k = k[o])
+}
+
+# Исправление 2 (.fix_match): согласование нулей Lxx между соседними σ там, где сопоставление по
+# перекрытию нарушает топологию дерева. Причина дефекта (Che-Gl, 1937, 1940, 1991): Q «лесенкой»
+# (шаг 0.1 каждые 3 сут) даёт в Lxx колебание с периодом 3 сут амплитудой 1e-7–1e-5; дискретное
+# ядро G'' на этой частоте меняет знак при росте σ, а в средних днях ступенек Lxx — точный ноль
+# (ничья, знак берётся у соседа слева). Поэтому между соседними уровнями все интервалы участка
+# сдвигаются на 1–2 сут и меняют тип; перекрытие сопоставляет их «через один»: смены типа, слияния
+# чётного числа интервалов и интервал без предка (рождение в середине ряда с границами по нулям Lxx,
+# которые лезут внутрь соседнего узла — отсюда перекрытия прямоугольников).
+# Исправление: «плохие» интервалы слоя j — без предка или с единственным предком другого типа
+# (чётные слияния здесь не исправляются: на Протве они есть и топологию не нарушают, а их правка
+# меняла бы результат там, где дефекта нет). Для каждого берётся окно между ближайшими
+# «якорями» (один к одному, тот же тип) и нули Lxx слоя j-1 (границы b) сопоставляются нулям слоя j
+# (границы c) с сохранением порядка: несопоставленные нули слоя j-1 уничтожаются соседними парами
+# (так, и только так, нули исчезают при росте σ), сумма |b - c| минимальна (динамическое
+# программирование). Если в окне нулей слоя j больше (настоящее рождение, у краёв куска) — окно
+# расширяется до 3 раз, иначе остаётся исходное сопоставление. Где «плохих» интервалов нет,
+# сопоставление не меняется вовсе.
+.ssf_realign <- function(st, cur, pr, max_grow = 3L) {
+  na <- length(st$type); m <- nrow(cur)
+  f <- integer(na); f[pr$a] <- pr$k
+  if (any(f == 0L) || is.unsorted(f)) return(list(pr = pr, n = 0L))
+  cnt <- tabulate(f, m)
+  firstA <- match(seq_len(m), f)
+  # «плохие» (их и ловят тесты дерева): без предка или один к одному со сменой типа
+  bad <- cnt == 0L
+  one <- cnt == 1L
+  bad[one] <- st$type[firstA[one]] != cur$type[one]
+  if (!any(bad)) return(list(pr = pr, n = 0L))
+  # якорь — один к одному без смены типа; слияния (в т.ч. чётные) якорями не служат
+  anchor <- which(one & !bad)
+  done_to <- 0L; n_fix <- 0L
+  dp_align <- function(B, C) {                     # позиции B, сопоставленные C; NULL — нельзя
+    P <- length(B); Qn <- length(C)
+    if (Qn > P || (P - Qn) %% 2L) return(NULL)
+    cost <- abs(outer(C, B, "-"))
+    D <- matrix(Inf, Qn, P); arg <- matrix(0L, Qn, P)
+    for (i in seq_len(P)) if ((i - 1L) %% 2L == 0L) D[1, i] <- cost[1, i]
+    if (Qn > 1) for (t in 2:Qn) for (i in t:P) {
+      ip <- seq_len(i - 1L); ip <- ip[(i - ip - 1L) %% 2L == 0L & is.finite(D[t - 1, ip])]
+      if (!length(ip)) next
+      v <- D[t - 1, ip]; w <- which.min(v)
+      D[t, i] <- v[w] + cost[t, i]; arg[t, i] <- ip[w]
+    }
+    ends <- which((P - seq_len(P)) %% 2L == 0L & is.finite(D[Qn, ]))
+    if (!length(ends)) return(NULL)
+    pos <- integer(Qn); pos[Qn] <- ends[which.min(D[Qn, ends])]
+    if (Qn > 1) for (t in Qn:2) pos[t - 1] <- arg[t, pos[t]]
+    pos
+  }
+  for (k in which(bad)) {
+    if (k <= done_to) next
+    kL <- anchor[anchor < k]; kR <- anchor[anchor > k]
+    if (!length(kL) || !length(kR)) next
+    iL <- length(kL); iR <- 1L; ok <- FALSE
+    for (g in 0:max_grow) {
+      if (iL < 1 || iR > length(kR)) break
+      kl <- kL[iL]; kr <- kR[iR]; al <- firstA[kl]; ar <- firstA[kr]
+      if (kl < done_to) break
+      pos <- dp_align(st$right[al:(ar - 1L)], cur$right[kl:(kr - 1L)])
+      if (!is.null(pos)) { ok <- TRUE; break }
+      iL <- iL - 1L; iR <- iR + 1L
+    }
+    if (!ok) next
+    u <- 0:(ar - al)
+    f[al + u] <- kl + findInterval(u, pos)
+    done_to <- kr; n_fix <- n_fix + 1L
+  }
+  a <- seq_len(na)
+  list(pr = list(a = a, k = f), n = n_fix)
+}
+
+# Дерево от мелкого σ к крупному (как build_tree итоговой модели; + исправление 2)
+.ssf_build_tree <- function(layers, sigmas, phys, Q, fix_match) {
+  L <- length(sigmas); l1 <- layers[[1]]; m1 <- nrow(l1)
+  st <- list(gid = seq_len(m1), xmin = phys$xmin, xmax = phys$xmax, ymin = rep(sigmas[1], m1),
+             type = l1$type, left = l1$left, right = l1$right, center = l1$center)
+  next_id <- m1 + 1L; done <- vector("list", L + 1); nd <- 0L
+  diag <- c(dup = 0, births = 0, type_mismatch = 0, merges = 0, realigned = 0)
+  close_rows <- function(ii, ymax) list(xmin = st$xmin[ii], xmax = st$xmax[ii], ymin = st$ymin[ii],
+                                        ymax = rep(ymax, length(ii)), type = st$type[ii])
+  for (j in 2:L) {
+    cur <- layers[[j]]; m <- nrow(cur)
+    if (length(st$gid) == 0) break
+    pr <- .ssf_match_overlap(st, cur)
+    if (fix_match) { rr <- .ssf_realign(st, cur, pr); pr <- rr$pr; diag["realigned"] <- diag["realigned"] + rr$n }
+    cnt <- tabulate(pr$k, m); sj <- sigmas[j]
+    diag["dup"] <- diag["dup"] + sum(duplicated(pr$a))
+    one <- cnt[pr$k] == 1
+    a1 <- integer(m); a1[pr$k[one]] <- pr$a[one]
+    k1 <- which(cnt == 1)
+    sw <- k1[st$type[a1[k1]] != cur$type[k1]]
+    diag["type_mismatch"] <- diag["type_mismatch"] + length(sw)
+    newk <- which(cnt == 0 | cnt >= 2 | seq_len(m) %in% sw)
+    diag["births"] <- diag["births"] + sum(cnt == 0); diag["merges"] <- diag["merges"] + sum(cnt >= 2)
+    ch <- pr$a[cnt[pr$k] >= 2 | pr$k %in% sw]
+    um <- setdiff(seq_along(st$gid), pr$a)
+    if (length(ch) + length(um)) { nd <- nd + 1L; done[[nd]] <- close_rows(c(ch, um), sj) }
+    ns <- list(gid = integer(m), xmin = numeric(m), xmax = numeric(m), ymin = numeric(m),
+               type = cur$type, left = cur$left, right = cur$right, center = cur$center)
+    kc <- setdiff(k1, sw)
+    ns$gid[kc] <- st$gid[a1[kc]]; ns$xmin[kc] <- st$xmin[a1[kc]]; ns$xmax[kc] <- st$xmax[a1[kc]]
+    ns$ymin[kc] <- st$ymin[a1[kc]]
+    ns$gid[newk] <- next_id + seq_along(newk) - 1L; next_id <- next_id + length(newk)
+    ns$ymin[newk] <- sj
+    km <- which(cnt >= 2)
+    if (length(km)) {
+      sel <- cnt[pr$k] >= 2
+      ns$xmin[km] <- tapply(st$xmin[pr$a[sel]], pr$k[sel], min)[as.character(km)]
+      ns$xmax[km] <- tapply(st$xmax[pr$a[sel]], pr$k[sel], max)[as.character(km)]
+    }
+    if (length(sw)) { ns$xmin[sw] <- st$xmin[a1[sw]]; ns$xmax[sw] <- st$xmax[a1[sw]] }
+    kb <- which(cnt == 0)
+    if (length(kb)) { ns$xmin[kb] <- cur$left[kb]; ns$xmax[kb] <- cur$right[kb] }
+    st <- ns
+  }
+  top <- sigmas[L]^2 / sigmas[L - 1]
+  if (length(st$gid)) { nd <- nd + 1L; done[[nd]] <- close_rows(seq_along(st$gid), top) }
+  done <- done[seq_len(nd)]
+  D <- do.call(.ssf_fast_df, lapply(stats::setNames(nm = names(done[[1]])), function(v) unlist(lapply(done, `[[`, v))))
+  # склейка по вертикали прямоугольников с одинаковыми (xmin, xmax, type)
+  D <- D[order(D$xmin, D$xmax, D$ymin, method = "radix"), ]
+  D <- D[order(D$xmin, D$xmax, D$type, method = "radix"), ]
+  g <- c(TRUE, D$xmin[-1] != D$xmin[-nrow(D)] | D$xmax[-1] != D$xmax[-nrow(D)] |
+                D$type[-1] != D$type[-nrow(D)])
+  gid <- cumsum(g)
+  brk <- g | c(TRUE, abs(D$ymin[-1] - D$ymax[-nrow(D)]) > 1e-7)
+  sub <- stats::ave(as.integer(brk), gid, FUN = cumsum)
+  key <- cumsum(brk); first <- !duplicated(key); last <- !duplicated(key, fromLast = TRUE)
+  tree <- .ssf_fast_df(xmin = D$xmin[first], xmax = D$xmax[first], type = D$type[first],
+                       sub_group = sub[first], ymin = D$ymin[first],
+                       ymax = if (all(D$ymax[first] == D$ymax[last])) D$ymax[last] else
+                         as.numeric(tapply(D$ymax, key, max)))
+  tree <- tree[order(tree$ymin, tree$xmin, method = "radix"), ]
+  tree$extremum_Q <- vapply(seq_len(nrow(tree)), function(i)
+    max(Q[round(tree$xmin[i]):round(tree$xmax[i])], na.rm = TRUE), numeric(1))
+  rownames(tree) <- NULL
+  attr(tree, "diag") <- diag
+  tree
+}
+
+# Дерево одного непрерывного ряда без NA (индексы 1..length(q))
+.ssf_tree_piece <- function(q, sigmas, p) {
+  ss <- .ssf_lxx(q, sigmas)
+  thr_abs <- if (isTRUE(p$.fix_lxx)) p$LXX_EPS_ABS * max(abs(q)) * attr(ss, "knorm") else rep(0, length(sigmas))
+  layers <- .ssf_layers(ss, p$LXX_EPS_REL, thr_abs)
+  # раздвижение границ пиков нижнего уровня: минимумы Q | максимумы Lxx (= минимумы −Lxx) в соседних впадинах | нет
+  l1 <- layers[[1]]
+  phys <- switch(if (is.null(p$expand)) "qmin" else p$expand,
+                 qmin = .ssf_expand_qmin(l1, q),
+                 lxx = .ssf_expand_qmin(l1, -ss[, 1]),
+                 none = list(xmin = l1$left, xmax = l1$right))
+  .ssf_build_tree(layers, sigmas, phys, q, isTRUE(p$.fix_match))
+}
+
+# Дерево Уиткина по всем кускам ряда Q (суточный, NA — пропуски). Строки — узлы-прямоугольники:
+# xmin, xmax (номера дней ряда), ymin/ymax (σ рождения и закрытия), type (Peak/Valley), extremum_Q,
+# seg (номер куска). Атрибуты: sigmas, segs (куски), qt (Q, интерполированный внутри кусков), diag.
+ssf_tree <- function(Q, params = ssf_params()) {
+  Q <- as.numeric(Q); n <- length(Q)
+  sig <- exp(seq(log(params$SIGMA_MIN), log(params$SIGMA_MAX), length.out = params$NUM_SIGMAS))
+  segs <- .ssf_segments(Q, params)
+  qt <- rep(NA_real_, n)
+  tr <- lapply(seq_along(segs), function(s) {
+    i0 <- segs[[s]][1]; i1 <- segs[[s]][2]
+    qt[i0:i1] <<- .ssf_fill_gaps(Q[i0:i1])
+    t <- .ssf_tree_piece(qt[i0:i1], sig, params)
+    d <- attr(t, "diag")
+    t$xmin <- t$xmin + i0 - 1; t$xmax <- t$xmax + i0 - 1; t$seg <- rep(s, nrow(t))
+    attr(t, "diag") <- d
+    t
+  })
+  if (length(tr)) {
+    diag <- Reduce(`+`, lapply(tr, attr, "diag"))
+    tree <- do.call(rbind, tr); rownames(tree) <- NULL
+  } else {
+    diag <- c(dup = 0, births = 0, type_mismatch = 0, merges = 0, realigned = 0)
+    tree <- data.frame(xmin = numeric(0), xmax = numeric(0), type = character(0), sub_group = integer(0),
+                       ymin = numeric(0), ymax = numeric(0), extremum_Q = numeric(0), seg = integer(0),
+                       stringsAsFactors = FALSE)
+  }
+  attr(tree, "diag") <- diag; attr(tree, "sigmas") <- sig; attr(tree, "segs") <- segs; attr(tree, "qt") <- qt
+  tree
+}
+
+# --- Гидрологические годы, значимость ---------------------------------------------------------
+# Граница года — день минимума Q в окне 15.07–15.09 (первый из равных); нет Q в окне — 15.08.
+# Метка года — год его весны. Векторно (в A″ — format.Date в цикле по годам).
+.ssf_years <- function(dp, Q, p) {
+  n <- length(Q); yy <- dp$yy; md <- dp$md
+  yrs <- sort(unique(yy))
+  i <- which(md >= p$WY_MIN_FROM & md <= p$WY_MIN_TO & !is.na(Q))
+  o <- i[order(yy[i], Q[i], i, method = "radix")]; first <- o[!duplicated(yy[o])]
+  sp <- first[match(yrs, yy[first])]
+  j <- which(md == p$WY_FALLBACK); fb <- j[match(yrs, yy[j])]
+  sp[is.na(sp)] <- fb[is.na(sp)]
+  b <- sort(unique(c(1L, sp[!is.na(sp)], n + 1L)))
+  start <- b[-length(b)]; end <- b[-1] - 1L
+  list(id = rep(seq_along(start), end - start + 1L), start = start, end = end,
+       label = yy[start] + as.integer(dp$mon[start] >= 7))
+}
+.ssf_significance <- function(tree, qt, acc, segs, p) {
+  sig <- attr(tree, "sigmas"); dl <- log10(sig[2] / sig[1])
+  s0 <- vapply(segs, `[`, 0, 1)[tree$seg]; s1 <- vapply(segs, `[`, 0, 2)[tree$seg]
+  a <- pmax(s0, round(tree$xmin)); b <- pmin(s1, round(tree$xmax))
+  tree$peak_day <- vapply(seq_len(nrow(tree)), function(i) a[i] + which.max(qt[a[i]:b[i]]) - 1L, 0)
+  tree$ay <- acc$id[tree$peak_day]
+  qfl <- vapply(seq_along(acc$start), function(k)
+    stats::median(abs(diff(qt[acc$start[k]:acc$end[k]])), na.rm = TRUE), 0) * p$noise_k
+  q_floor <- qfl[tree$ay]
+  pk <- tree$type == "Peak"
+  tree$persistence <- log10(tree$ymax) - log10(tree$ymin)
+  tree$levels <- round(tree$persistence / dl, 6)
+  pass <- tree$levels >= p$sig_levels - 1e-6
+  tree$is_significant <- !pk | (pass & tree$extremum_Q > q_floor)
+  tree$is_significant[is.na(tree$is_significant)] <- FALSE
+  tree
+}
+# Верхние события (не вложены в значимое с бо́льшим σ) и листья (внутри нет значимого с меньшим σ)
+.ssf_top_leaf <- function(E) {
+  x0 <- E$xmin; x1 <- E$xmax; y <- E$ymin; m <- nrow(E)
+  list(top = vapply(seq_len(m), function(i) !any(x0 <= x0[i] & x1 >= x1[i] & y > y[i]), TRUE),
+       leaf = vapply(seq_len(m), function(i) !any(x0 >= x0[i] & x1 <= x1[i] & y < y[i]), TRUE))
+}
+
+# --- Сезон таяния, лаг ---------------------------------------------------------------------------
+# t* — максимум Hsnow с 1 января до SPRING_LAST_DAY года весны; сход — первый день Hsnow <= SNOW_EPS
+# после t* (ищется и после конца года); начало таяния — первый день таяния начиная с t*.
+.ssf_seasons <- function(dp, snow, acc, p) {
+  n <- length(snow$Hsnow); H <- snow$Hsnow; M <- snow$Melt; doy <- dp$doy; yy <- dp$yy
+  pos <- seq_len(n); pos[!(H <= p$SNOW_EPS)] <- n + 1L
+  nxt <- rev(cummin(rev(pos)))                       # первый день >= i со сходом снега
+  K <- length(acc$start)
+  out <- data.frame(start = rep(NA_integer_, K), end = NA_integer_, hmax_day = NA_integer_, last_day = NA_integer_)
+  for (k in seq_len(K)) {
+    idx <- acc$start[k]:acc$end[k]
+    cand <- idx[doy[idx] <= p$SPRING_LAST_DAY]
+    if (!length(cand)) next
+    # окно — дни doy <= SPRING_LAST_DAY календарного года весны, т. е. ПОСЛЕДНЕГО календарного года среди
+    # них (в A″ — первого: при SPRING_LAST_DAY > ~195 окно попадало в лето прошлого года; при 182 одно и то же)
+    # год весны — метка гидрологического года (у последнего неполного года ряда последний календарный год
+    # среди cand мог быть прошлым — тогда окно уходило в лето предыдущего года; ревью, зам. 9)
+    w <- cand[yy[cand] == acc$label[k]]
+    if (!length(w)) next
+    out$last_day[k] <- max(w)
+    if (max(H[w]) < p$SNOW_MIN) next
+    imax <- w[which.max(H[w])]
+    iend <- nxt[imax]
+    if (iend > n) next
+    fm <- which(M[imax:iend] > p$MELT_DAY)
+    out$start[k] <- if (length(fm)) imax + fm[1] - 1 else imax
+    out$end[k] <- iend; out$hmax_day[k] <- imax
+  }
+  out
+}
+.ssf_centroid_lag <- function(E, inputs, which_in, keep_peak, tau_max) {
+  cs <- lapply(inputs, cumsum)
+  jj <- which(keep_peak[E$peak_day])
+  one <- function(tau) {
+    lags <- numeric(0)
+    for (j in jj) {
+      pk <- E$peak_day[j]; a <- max(1, E$xmin[j] - tau)
+      tot <- vapply(cs, function(c) c[pk] - if (a > 1) c[a - 1] else 0, 0)
+      if (tot[which_in] <= 0 || which.max(tot) != which_in) next
+      x <- inputs[[which_in]][a:pk]
+      lags <- c(lags, pk - sum((a:pk) * x) / sum(x))
+    }
+    c(lag = if (length(lags)) stats::median(lags) else NA, n = length(lags))
+  }
+  tau <- 0; conv <- FALSE
+  for (it in 1:30) {
+    r <- one(round(tau)); if (is.na(r[["lag"]])) break
+    if (abs(r[["lag"]] - tau) < 0.5) { conv <- TRUE; break }
+    tau <- min(r[["lag"]], tau_max)
+  }
+  c(r, iter = it, conv = conv)
+}
+# Только режим .tau = "series" (регрессия с A″, диагностика). τ_m: центроидный лаг талой воды половодья (дни >= t* гидрол. года) по значимым событиям, где она
+# преобладает над талой водой оттепелей и дождём (бесснежные дни после последнего дня Hsnow > SNOW_EPS)
+.ssf_tau <- function(E, snow, ss, acc, obs, p) {
+  n <- length(snow$Melt); Mp <- pmax(snow$Melt, 0)
+  tsd <- ss$hmax_day[acc$id]
+  spring <- !is.na(tsd) & seq_len(n) >= tsd
+  rw <- rep(FALSE, n)
+  for (k in seq_along(acc$start)) {
+    idx <- acc$start[k]:acc$end[k]; ls <- suppressWarnings(max(which(snow$Hsnow[idx] > p$SNOW_EPS)))
+    from <- if (is.finite(ls)) ls + 1L else 1L
+    if (from <= length(idx)) rw[idx[from:length(idx)]] <- TRUE
+  }
+  inputs <- list(Mp * spring, Mp * !spring, snow$Rain * rw)
+  r <- .ssf_centroid_lag(E, inputs, 1, obs, p$TAU_MAX)
+  list(tau = round(round(r[["lag"]], 2)), n_events = r[["n"]], converged = r[["conv"]] == 1)
+}
+
+# --- Генезис (classify_events2 A″: окно a, nis a, order thaw; лаг — по подъёму события) -------------
+# tau: NULL — лаг каждого события L = min(TAU_MAX, max(lag_min, ceiling(lag_k * (пик − начало)))); число — один
+# лаг на все события (режимы .tau). Окно талой воды события — [начало − L, пик]; L пишется в tree$lag.
+.ssf_classify <- function(tree, dp, snow, acc, ss, segs, p, tau, leaf) {
+  THAWS <- c("Winter Thaw (Early)", "Winter Thaw (Late)")
+  tree$genesis <- ifelse(tree$type == "Valley", "Baseflow", "Noise")
+  ev <- which(tree$type == "Peak" & tree$is_significant)
+  tree$melt_rise <- NA_real_; tree$rain_rise <- NA_real_; tree$Hsnow_rise <- NA_real_; tree$lag <- NA_real_
+  if (!length(ev)) {
+    attr(tree, "flags") <- data.frame(tid = integer(0), ms = numeric(0), label_hi = character(0),
+                                      label_lo = character(0), genesis0 = character(0), stringsAsFactors = FALSE)
+    attr(tree, "t_on_year") <- rep(NA_real_, length(acc$start))
+    return(tree)
+  }
+  doy <- dp$doy; yy <- dp$yy
+  s0 <- vapply(segs, `[`, 0, 1)[tree$seg[ev]]; s1 <- vapply(segs, `[`, 0, 2)[tree$seg[ev]]
+  a <- pmax(s0, round(tree$xmin[ev])); b <- pmin(s1, round(tree$xmax[ev])); pk <- tree$peak_day[ev]
+  if (is.null(tau)) tau <- pmin(p$TAU_MAX, pmax(p$lag_min, ceiling(p$lag_k * (pk - a))))
+  r0 <- pmax(s0, a - tau); r1 <- pk
+  r0r <- pmax(s0, a - p$RAIN_WIN)
+  Mp <- pmax(snow$Melt, 0)
+  mr <- mapply(function(u, v) sum(Mp[u:v]), r0, r1)
+  rr <- mapply(function(u, v) sum(snow$Rain[u:v]), r0r, pk)
+  hs <- mapply(function(u, v) max(snow$Hsnow[u:v]), r0, r1)
+  S <- ss[tree$ay[ev], ]; s_start <- S$start; s_end <- S$end; has <- !is.na(s_start)
+  snowy <- hs > p$SNOW_EPS | mr >= p$MELT_MIN
+  input <- mr + rr; ms <- mr / pmax(input, 1e-9)
+  in_spring <- has & ((pk >= s_start & r0 <= s_end) | (r0 <= s_end & b >= s_end))
+  # событие началось после схода снега: половодье только при доле талой воды ms >= SOFT_LO (иначе длинное окно
+  # талой воды делало половодьем летний дождевой паводок — Che-Gl, август 1984); .spring_ms = FALSE — как v8;
+  # в прежних режимах лага (.tau задан) правило не действует — они нужны только для регрессии с A″ и v7
+  if (isTRUE(p$.spring_ms) && is.null(p$.tau)) in_spring <- in_spring & !(has & !is.na(s_end) & a > s_end & ms < p$SOFT_LO)
+  sumP <- rr
+  noinput <- hs > p$SNOW_EPS & input < pmax(p$MELT_MIN, p$noinput_frac * hs)
+  noinput_spring <- noinput & has & yy[pk] == yy[pmax(1, s_end)] & doy[pk] >= p$spring_first_day & pk <= s_end
+  last_day <- ifelse(is.na(S$last_day), acc$end[tree$ay[ev]], S$last_day)
+  y_sp <- yy[S$last_day]
+  early <- !is.na(y_sp) & yy[pk] == y_sp & ifelse(has, pk < s_start, pk <= last_day)
+  early[is.na(early)] <- FALSE
+  label_of <- function(msge) {
+    late <- has & r0 > s_end & pk <= last_day & msge
+    spring <- (snowy & (in_spring | late)) | noinput_spring
+    thaw <- snowy & !spring & (msge | noinput)
+    spring[is.na(spring)] <- FALSE; thaw[is.na(thaw)] <- FALSE
+    ifelse(spring, "Snowmelt Flood", ifelse(thaw & early, "Winter Thaw (Early)",
+           ifelse(thaw, "Winter Thaw (Late)", ifelse(sumP > p$rain_sum_p, "Rainfall Flood", "Mixed / Recession"))))
+  }
+  msge <- ms >= p$THAW_MELT_SHARE
+  lab <- label_of(msge)
+  hi <- label_of(rep(TRUE, length(ev))); lo <- label_of(rep(FALSE, length(ev)))
+  lab0 <- lab
+  isleaf <- leaf[ev]; kk <- tree$ay[ev]
+  fl_leaf <- isleaf & lab0 == "Snowmelt Flood"
+  t_on <- if (any(fl_leaf)) unname(tapply(a[fl_leaf], kk[fl_leaf], min)[as.character(kk)]) else rep(NA_real_, length(ev))
+  # правило порядка: после начала половодья (t_on) до схода снега оттепель -> половодье;
+  # после схода снега оттепель -> дождь (sumP > rain_sum_p) или смеш./спад
+  ok <- has & !is.na(t_on) & !is.na(s_end)
+  in1 <- ok & pk >= t_on & pk <= s_end; aft <- ok & pk > s_end
+  after_lab <- ifelse(sumP > p$rain_sum_p, "Rainfall Flood", "Mixed / Recession")
+  promote <- function(L) {
+    if (!isTRUE(p$order_rule)) return(L)            # order_rule = FALSE — правило порядка не применяется
+    th <- L %in% THAWS; L[in1 & th] <- "Snowmelt Flood"; dn <- aft & th; L[dn] <- after_lab[dn]; L
+  }
+  lab <- promote(lab); hi <- promote(hi); lo <- promote(lo)
+  tree$genesis[ev] <- lab
+  tree$melt_rise[ev] <- mr; tree$rain_rise[ev] <- rr; tree$Hsnow_rise[ev] <- hs; tree$lag[ev] <- tau
+  fl <- data.frame(tid = ev, ms = ms, label_hi = hi, label_lo = lo, genesis0 = lab0, stringsAsFactors = FALSE)
+  attr(tree, "flags") <- fl
+  ty <- rep(NA_real_, length(acc$start))
+  if (any(fl_leaf)) { tt <- tapply(a[fl_leaf], kk[fl_leaf], min); ty[as.integer(names(tt))] <- tt }
+  attr(tree, "t_on_year") <- ty
+  tree
+}
+
+# Значимые события ряда с генезисом. tree — ssf_tree(df$Q); df — Date, Q (как в ssf_separate);
+# snow — ssf_snow(). Выход: таблица значимых пиков (xmax > xmin) — tid (строка дерева), даты и индексы
+# начала/пика/конца, σ рождения/закрытия, Qpeak, гидрологический год, top/leaf, генезис до и после
+# правила порядка, label_hi/lo, ms (доля таяния), окрашивание (col, w_keep, alt — мягкая зона),
+# melt_rise, rain_rise, Hsnow_rise (на окне талой воды), lag — лаг талой воды события L, сут.
+# Атрибуты: tree (с значимостью и генезисом), acc (годы), seasons, tau (по умолчанию — медиана lag половодий;
+# в режимах .tau — лаг на все события), tau_info (только .tau = "series"), t_on_year, E, cut (только режимы .tau).
+ssf_events <- function(tree, df, snow, params = ssf_params()) {
+  p <- params; G2C <- .ssf_gen2col()
+  n <- nrow(df); segs <- attr(tree, "segs"); qt <- attr(tree, "qt"); obs <- !is.na(df$Q)
+  dp <- .ssf_dateparts(df$Date)
+  acc <- .ssf_years(dp, df$Q, p)
+  tree <- .ssf_significance(tree, qt, acc, segs, p)
+  s0 <- vapply(segs, `[`, 0, 1)[tree$seg]; s1 <- vapply(segs, `[`, 0, 2)[tree$seg]
+  E <- data.frame(tid = seq_len(nrow(tree)), xmin = pmax(s0, round(tree$xmin)), xmax = pmin(s1, round(tree$xmax)),
+                  ymin = tree$ymin, seg = tree$seg, peak_day = tree$peak_day, ay = tree$ay)
+  E <- E[tree$type == "Peak" & tree$is_significant & E$xmax > E$xmin, ]
+  rownames(E) <- NULL
+  tl <- .ssf_top_leaf(E); E$top <- tl$top; E$leaf <- tl$leaf
+  ss <- .ssf_seasons(dp, snow, acc, p)
+  tau_info <- NULL; tau <- NULL                       # NULL — лаг по подъёму каждого события
+  if (identical(p$.tau, "series")) {                  # прежний режим A″: один τ_m по всему ряду
+    tau_info <- .ssf_tau(E, snow, ss, acc, obs, p); tau <- tau_info$tau
+    if (is.na(tau)) {
+      warning(sprintf("τ_m не оценивается (нет событий с преобладающим весенним таянием) — взято RAIN_WIN = %g сут",
+                      p$RAIN_WIN), call. = FALSE)
+      tau <- p$RAIN_WIN
+    }
+  } else if (!is.null(p$.tau)) tau <- p$.tau
+  if (!is.null(tau)) ss$cut <- ss$end + tau
+  tree <- .ssf_classify(tree, dp, snow, acc, ss, segs, p, tau, seq_len(nrow(tree)) %in% E$tid[E$leaf])
+  fl <- attr(tree, "flags")
+  # окрашенные события и мягкая зона (ms ∈ [SOFT_LO, SOFT_HI], метки hi и lo разные)
+  col_of <- function(g) ifelse(g %in% names(G2C), unname(G2C[g]), "Qunattr")
+  j <- match(E$tid, fl$tid)
+  ev <- data.frame(tid = E$tid, genesis = tree$genesis[E$tid], genesis0 = fl$genesis0[j], label_hi = fl$label_hi[j],
+                   label_lo = fl$label_lo[j], ms = fl$ms[j], stringsAsFactors = FALSE)
+  ev$col <- ifelse(ev$genesis %in% names(G2C), unname(G2C[ev$genesis]), NA_character_)
+  ms <- ev$ms; hi <- ev$label_hi; lo <- ev$label_lo; f <- pmin(1, pmax(0, (ms - p$SOFT_LO) / (p$SOFT_HI - p$SOFT_LO)))
+  colored <- !is.na(ev$col)
+  bl <- colored & ms >= p$SOFT_LO & ms <= p$SOFT_HI & hi != lo
+  hard_is_hi <- colored & ev$col == col_of(hi)
+  ev$w_keep <- ifelse(bl, ifelse(hard_is_hi, f, 1 - f), NA)
+  ev$alt <- ifelse(bl, ifelse(hard_is_hi, col_of(lo), col_of(hi)), "")
+  ev$w_keep[bl & col_of(hi) == col_of(lo)] <- NA
+  # мягкая зона с жёсткой меткой «смеш./спад»: доля f — метка hi, остаток — Qunattr
+  bm <- !colored & ms >= p$SOFT_LO & ms <= p$SOFT_HI & col_of(hi) != col_of(lo) & col_of(hi) != "Qunattr" &
+        col_of(lo) == "Qunattr"
+  bm[is.na(bm)] <- FALSE
+  ev$col[bm] <- col_of(hi[bm]); ev$w_keep[bm] <- f[bm]; ev$alt[bm] <- "Qunattr"
+  ev$alt[is.na(ev$col)] <- ""
+  d <- df$Date
+  out <- data.frame(tid = E$tid, start = d[E$xmin], peak = d[E$peak_day], end = d[E$xmax],
+                    xmin = E$xmin, peak_day = E$peak_day, xmax = E$xmax, seg = E$seg,
+                    sigma_min = E$ymin, sigma_max = tree$ymax[E$tid], Qpeak = tree$extremum_Q[E$tid],
+                    wy = acc$label[E$ay], top = E$top, leaf = E$leaf, ev[-1],
+                    melt_rise = tree$melt_rise[E$tid], rain_rise = tree$rain_rise[E$tid],
+                    Hsnow_rise = tree$Hsnow_rise[E$tid], lag = tree$lag[E$tid], stringsAsFactors = FALSE)
+  # attr "tau": по умолчанию — медиана L по событиям с генезисом половодья (для справки; NA, если их нет)
+  if (is.null(tau)) {
+    sp <- out$lag[out$genesis == "Snowmelt Flood"]
+    tau <- if (length(sp)) stats::median(sp) else NA_real_
+  }
+  attr(out, "tree") <- tree; attr(out, "acc") <- acc; attr(out, "seasons") <- ss; attr(out, "tau") <- tau
+  attr(out, "tau_info") <- tau_info; attr(out, "t_on_year") <- attr(tree, "t_on_year"); attr(out, "E") <- E
+  attr(out, "cut") <- ss$cut
+  out
+}
+
+# --- Базис ----------------------------------------------------------------------------------------
+# B2c: внутри верхнего события [a, z] f(a) = Q(a), f(t) = min(Q, f(t-1)(1+g)) вперёд, c — то же назад
+# от Q(z); b = min(f, c); вне верхних событий b = Q
+.ssf_base_rate <- function(qt, Et, g) {
+  b <- qt
+  for (j in seq_len(nrow(Et))) {
+    a <- Et$xmin[j]; z <- Et$xmax[j]; q <- qt[a:z]; L <- length(q)
+    f <- q; for (t in 2:L) f[t] <- min(q[t], f[t - 1] * (1 + g))
+    cc <- q; for (t in (L - 1):1) cc[t] <- min(q[t], cc[t + 1] * (1 + g))
+    b[a:z] <- pmin(b[a:z], pmin(f, cc))
+  }
+  b
+}
+# Базис по кускам ряда (NA вне кусков). Q — суточный расход; events — ssf_events() (для B2c нужны
+# верхние события). B0 — фильтр base_method по всему ряду (куски без NA; от событий не зависит), интерполированный в пропусках.
+ssf_baseflow <- function(Q, events, params = ssf_params()) {
+  p <- params; Q <- as.numeric(Q); n <- length(Q)
+  segs <- .ssf_segments(Q, p)
+  qt <- rep(NA_real_, n); bt <- rep(NA_real_, n)
+  if (p$base == "B0") {
+    qf <- .ssf_lh_filter(Q, a = p$filter_a, k = p$filter_k, C = p$filter_c, aq = p$filter_aq, passes = p$FILTER_PASSES,
+                         padding = p$FILTER_PAD, method = p$base_method)
+    for (s in segs) { i <- s[1]:s[2]; bt[i] <- .ssf_fill_gaps(qf[i]) }
+    return(bt)
+  }
+  for (s in segs) { i <- s[1]:s[2]; qt[i] <- .ssf_fill_gaps(Q[i]) }
+  .ssf_base_rate(qt, events[events$top, c("xmin", "xmax")], p$G_B2C)
+}
+
+# --- Расчленение -----------------------------------------------------------------------------------
+# Хозяин хвоста спада: быстрый сток (Q - b > 0) вне всех значимых событий сразу после конца события —
+# самое внутреннее окрашенное событие из кончившихся в последний покрытый день
+# head = TRUE (expand != "qmin"): промежуток между событиями делится в день (последнего) минимума Q — дни после
+# минимума (подъём) получают хозяином событие, начинающееся сразу за промежутком (самое внутреннее окрашенное):
+# без раздвижения границ событие — только «ядро» волны, и его генезис переносится на подъём и на спад.
+.ssf_tail_owner <- function(qt, bt, segs, E, n, colored, head = FALSE) {
+  covered <- rep(FALSE, n)
+  for (j in seq_len(nrow(E))) covered[E$xmin[j]:E$xmax[j]] <- TRUE
+  quick <- qt - pmin(qt, bt)
+  owner <- rep(NA_integer_, n)
+  cand_d <- which(!covered & !is.na(quick) & quick > 0)
+  segof <- rep(NA_integer_, n); for (s in seq_along(segs)) segof[segs[[s]][1]:segs[[s]][2]] <- s
+  cand_d <- cand_d[!is.na(segof[cand_d]) & cand_d > vapply(segs, `[`, 0, 1)[segof[cand_d]]]
+  for (d in cand_d) {
+    if (covered[d - 1]) {
+      s <- segof[d]
+      cand <- E[E$xmax == d - 1 & E$seg == s, ]
+      owner[d] <- if (!nrow(cand)) NA else {
+        cc <- cand[cand$tid %in% colored, ]; if (!nrow(cc)) cc <- cand
+        cc$tid[which.min(cc$ymin)] }
+    } else owner[d] <- owner[d - 1]
+  }
+  if (head) {
+    is_cand <- rep(FALSE, n); is_cand[cand_d] <- TRUE
+    for (s in sort(unique(E$xmin))) {
+      if (s <= 1 || covered[s - 1] || is.na(segof[s - 1]) || !identical(segof[s - 1], segof[s])) next
+      g0 <- s - 1
+      while (g0 > 1 && !covered[g0 - 1] && identical(segof[g0 - 1], segof[s])) g0 <- g0 - 1
+      run <- g0:(s - 1)
+      m <- run[max(which(qt[run] == min(qt[run])))]
+      cand <- E[E$xmin == s & E$seg == segof[s], ]
+      cc <- cand[cand$tid %in% colored, ]
+      if (!nrow(cc) || m >= s - 1) next
+      dd <- (m + 1):(s - 1); dd <- dd[is_cand[dd]]
+      owner[dd] <- cc$tid[which.min(cc$ymin)]
+    }
+  }
+  owner
+}
+# Послойное расчленение куска (mask): подошва верхнего события — базис, у вложенного — хорда;
+# слой старого события под новым другого генезиса спадает не медленнее SPRING_REC_K в сутки
+# (половодье защищено до схода снега + L события); мягкая зона делит объём источника (w_keep / alt).
+.ssf_separate_segment <- function(idx, Q, base, ev, p) {
+  n <- length(idx); off <- idx[1] - 1L
+  comp <- matrix(0, n, 3, dimnames = list(NULL, c("Qspri", "Qrain", "Qthaw")))
+  qbase <- pmin(Q, base)
+  if (nrow(ev)) {
+    ev <- ev[order(-ev$ymin, ev$xmin, method = "radix"), ]
+    xs <- ev$xmin - off; xe <- ev$xmax - off; ce <- ev$cut - off; col <- ev$col
+    wk <- ev$w_keep; alt <- ev$alt
+    line_e <- function(e, d) Q[xs[e]] + (Q[xe[e]] - Q[xs[e]]) * (d - xs[e]) / (xe[e] - xs[e])
+    dd <- unlist(Map(seq, xs, xe)); ee <- rep(seq_along(xs), xe - xs + 1L)
+    o <- order(dd, ee, method = "radix")
+    stacks <- split(ee[o], factor(dd[o], levels = seq_len(n)))
+    K <- p$SPRING_REC_K
+    gc <- rep(NA_character_, nrow(ev)); gsrc <- integer(nrow(ev)); cprev <- numeric(nrow(ev)); seen <- rep(-1L, nrow(ev))
+    put <- function(d, colname, A, s) {
+      if (!is.na(wk[s]) && A != 0) {
+        mv <- A * (1 - wk[s])
+        comp[d, colname] <<- comp[d, colname] + A - mv
+        if (alt[s] != "Qunattr") comp[d, alt[s]] <<- comp[d, alt[s]] + mv
+      } else comp[d, colname] <<- comp[d, colname] + A
+    }
+    for (d in seq_len(n)) {
+      st <- stacks[[d]]
+      if (!length(st)) next
+      m <- length(st); Fl <- numeric(m)
+      Fl[1] <- min(Q[d], base[d])
+      if (m > 1) for (i in 2:m) Fl[i] <- min(Q[d], max(Fl[i - 1], line_e(st[i], d)))
+      amt <- c(Fl[-1], Q[d]) - Fl
+      cols <- col[st]; tgt <- cols[m]; tsrc <- st[m]
+      for (i in seq_len(m)) {
+        e <- st[i]; A <- amt[i]
+        if (seen[e] != d - 1L || is.na(gc[e])) { gc[e] <- cols[i]; gsrc[e] <- e; cprev[e] <- A }
+        g <- gc[e]
+        if (g == tgt) {
+          put(d, tgt, A, tsrc); cprev[e] <- A
+        } else {
+          protected <- is.na(K) || (g == "Qspri" && (is.na(ce[e]) || d <= ce[e]))
+          allowed <- if (protected) A else min(A, cprev[e] * K)
+          put(d, g, allowed, gsrc[e]); put(d, tgt, A - allowed, tsrc)
+          cprev[e] <- allowed
+          if (!protected && allowed <= 1e-9 * max(1, Q[d])) { gc[e] <- tgt; gsrc[e] <- tsrc; cprev[e] <- A - allowed }
+        }
+        seen[e] <- d
+      }
+      qbase[d] <- Fl[1]
+    }
+  }
+  quick <- Q - qbase
+  cbind(Qbase = qbase, comp, Qunattr = pmax(0, quick - rowSums(comp)))
+}
+
+# Проверка и приведение входа: Date, Q, Temp, Prec (по именам, иначе — 4 столбца по позициям)
+.ssf_check_input <- function(df) {
+  if (!is.data.frame(df)) stop("df должен быть data.frame")
+  nm <- c("Date", "Q", "Temp", "Prec")
+  if (!all(nm %in% names(df))) {
+    if (ncol(df) == 4) names(df) <- nm
+    else stop("нужны столбцы Date, Q, Temp, Prec (или ровно 4 столбца в этом порядке)")
+  }
+  df <- df[nm]
+  if (!inherits(df$Date, "Date")) stop("столбец Date должен иметь класс Date")
+  if (anyNA(df$Date)) stop("в Date есть пропуски")
+  if (anyDuplicated(df$Date)) stop("в Date есть повторяющиеся даты")
+  for (v in nm[-1]) if (!is.numeric(df[[v]])) stop("столбец ", v, " должен быть числовым")
+  if (any(df$Q < 0, na.rm = TRUE)) stop("в Q есть отрицательные значения")
+  if (any(df$Prec < 0, na.rm = TRUE)) stop("в Prec есть отрицательные значения")
+  if (!any(!is.na(df$Q))) stop("в Q нет ни одного значения")
+  if (!any(!is.na(df$Temp))) stop("в Temp нет ни одного значения")
+  df <- df[order(df$Date), ]
+  full <- seq(df$Date[1], df$Date[nrow(df)], by = "day")
+  if (length(full) != nrow(df)) {                  # дополнение до сплошного суточного ряда (как grwat)
+    i <- match(full, df$Date)
+    df <- data.frame(Date = full, Q = df$Q[i], Temp = df$Temp[i], Prec = df$Prec[i])
+  }
+  rownames(df) <- NULL
+  df
+}
+
+# Расчленение суточного гидрографа. df — Date, Q, Temp, Prec (пропуски допускаются; недостающие даты
+# дополняются). Выход — data.frame Date, Q, Qbase, Quick, Qspri, Qrain, Qthaw, Qunattr
+# (Qbase + Qspri + Qrain + Qthaw + Qunattr = Q; Quick = Q - Qbase; дни без Q и вне кусков ряда — NA).
+# Атрибуты: events (ssf_events), params, tau (сут; по умолчанию медиана L половодий — для справки), snow (сезоны таяния по гидрологическим годам).
+ssf_separate <- function(df, params = ssf_params()) {
+  if (!inherits(params, "ssf_params")) stop("params — результат ssf_params()")
+  .ssf_check_params(params)                                # список могли поправить после ssf_params()
+  p <- .ssf_resolve_params(params); G2C <- .ssf_gen2col(); COMP5 <- c("Qbase", "Qspri", "Qrain", "Qthaw", "Qunattr")
+  df <- .ssf_check_input(df)
+  n <- nrow(df); obs <- !is.na(df$Q)
+  snow <- ssf_snow(df$Temp, df$Prec, p)
+  tree <- ssf_tree(df$Q, p)
+  segs <- attr(tree, "segs"); qt <- attr(tree, "qt")
+  M <- matrix(NA_real_, n, 5, dimnames = list(NULL, COMP5))
+  if (!length(segs)) {
+    warning(sprintf("нет кусков ряда Q длиной >= %d сут — расчленение не выполнено", p$SEG_MIN), call. = FALSE)
+    events <- NULL; tau <- NA_real_; ss <- NULL; acc <- NULL; t_on_year <- NULL
+  } else {
+    events <- ssf_events(tree, df, snow, p)
+    tau <- attr(events, "tau"); ss <- attr(events, "seasons"); acc <- attr(events, "acc"); E <- attr(events, "E")
+    t_on_year <- attr(events, "t_on_year")
+    BT <- ssf_baseflow(df$Q, events, p)
+    cut <- ss$end[acc$id[events$peak_day]] + events$lag     # защита половодья: сход снега + L события
+    ev_all <- data.frame(tid = events$tid, xmin = events$xmin, xmax = events$xmax, ymin = events$sigma_min,
+                         seg = events$seg, cut = cut, col = events$col, w_keep = events$w_keep, alt = events$alt,
+                         stringsAsFactors = FALSE)
+    ev_all <- ev_all[!is.na(ev_all$col), ]
+    TOW <- .ssf_tail_owner(qt, BT, segs, E, n, colored = ev_all$tid, head = !identical(p$expand, "qmin"))
+    for (s in seq_along(segs)) {
+      idx <- segs[[s]][1]:segs[[s]][2]
+      M[idx, ] <- .ssf_separate_segment(idx, qt[idx], BT[idx], ev_all[ev_all$seg == s, ], p)
+    }
+    M[!obs, ] <- NA
+    # хвосты спада — цвет хозяина (событие мягкой зоны — доля w_keep, остаток alt)
+    td <- which(!is.na(TOW) & obs)
+    k <- match(TOW[td], ev_all$tid)
+    ok <- !is.na(k); td <- td[ok]; k <- k[ok]
+    cc <- ev_all$col[k]; amt <- M[td, "Qunattr"]
+    wkeep <- ifelse(is.na(ev_all$w_keep[k]), 1, ev_all$w_keep[k]); altc <- ifelse(is.na(ev_all$w_keep[k]), "", ev_all$alt[k])
+    for (c in c("Qspri", "Qrain", "Qthaw")) {
+      i <- cc == c; M[td[i], c] <- M[td[i], c] + amt[i] * wkeep[i]
+      j <- altc == c; M[td[j], c] <- M[td[j], c] + amt[j] * (1 - wkeep[j])
+    }
+    M[td, "Qunattr"] <- amt * ifelse(altc == "Qunattr", 1 - wkeep, 0)
+    # порядок на суточном ряду: с t_on до конца гидрологического года Qthaw -> Qspri (order_rule)
+    if (isTRUE(p$order_rule)) {
+      ton <- t_on_year[acc$id]
+      after <- which(!is.na(ton) & seq_len(n) >= ton & !is.na(M[, "Qthaw"]) & M[, "Qthaw"] != 0)
+      M[after, "Qspri"] <- M[after, "Qspri"] + M[after, "Qthaw"]; M[after, "Qthaw"] <- 0
+    }
+  }
+  out <- data.frame(Date = df$Date, Q = df$Q, Qbase = M[, "Qbase"], Quick = df$Q - M[, "Qbase"],
+                    Qspri = M[, "Qspri"], Qrain = M[, "Qrain"], Qthaw = M[, "Qthaw"], Qunattr = M[, "Qunattr"])
+  snow_tab <- if (is.null(ss)) NULL else {
+    d <- df$Date; dd <- function(i) { i <- as.integer(i); i[!is.na(i) & i > n] <- NA_integer_; d[i] }
+    data.frame(wy = acc$label, wy_start = d[acc$start], wy_end = d[acc$end], tstar = dd(ss$hmax_day),
+               melt_start = dd(ss$start), snow_end = dd(ss$end), t_on = dd(t_on_year))
+  }
+  attr(out, "events") <- events; attr(out, "params") <- p; attr(out, "tau") <- tau; attr(out, "snow") <- snow_tab
+  out
+}
