@@ -8,7 +8,7 @@
 vw_config_json <- function(P, rivers = VW_RIVERS) {
   jsonlite::toJSON(list(
     defaults = vw_defaults(P), snow_sets = vw_snow_sets(P), sliders = VW_SLIDERS, ids = VW_SLIDER_IDS,
-    tips = VW_TIPS, msg = VW_MSG, ui = VW_UI[c("own", "ms", "cached")], month_gen = VW_MONTH_GEN,
+    tips = VW_TIPS, msg = VW_MSG, up_max_mb = VW_UP_MAX_MB, ui = VW_UI[c("own", "ms", "cached")], month_gen = VW_MONTH_GEN,
     names = c(lapply(VW_SLIDERS, `[[`, "name"), list(base = "базис", base_method = VW_UI$base_method,
                                                      expand = VW_UI$expand, order_rule = VW_UI$order_rule)),
     no_unit = VW_VALUE_NO_UNIT, trim0 = c("mf", "t_thresh", "t_melt", "rain_sum_p", "lag_k"),
@@ -112,6 +112,48 @@ vw_params_tab <- function(P) {
         vw_q(VW_TIPS$prev, "screen", VW_UI$prev))))
 }
 
+# Вкладка «данные»: загрузка своих рядов и выгрузка результата
+vw_data_tab <- function(webr = FALSE) {
+  t <- shiny::tags
+  radio <- function(name, value, label, checked = FALSE)
+    t$label(class = "vw-radio", t$input(type = "radio", name = name, value = value, checked = if (checked) NA), t$span(label))
+  file_in <- function(id, label)
+    t$div(class = "vw-file", t$label(class = "vw-file-lab", `for` = id, label),
+          t$input(type = "file", id = id, class = "vw-file-input", accept = ".csv,.txt,.tsv,.dat,text/csv,text/plain"))
+  shiny::div(class = "vw-params-scroll vw-data",
+    t$h3(class = "vw-data-h", VW_UI$up_title),
+    t$div(class = "vw-seg vw-up-mode", role = "radiogroup", `aria-label` = VW_UI$up_title,
+      t$button(type = "button", class = "vw-seg-btn", role = "radio", `data-up` = "one", `aria-checked` = "true", VW_UI$up_one),
+      t$button(type = "button", class = "vw-seg-btn", role = "radio", `data-up` = "two", `aria-checked` = "false", VW_UI$up_two)),
+    t$div(class = "vw-up-one", file_in("up_all", VW_UI$up_file_all)),
+    t$div(class = "vw-up-two", hidden = NA, file_in("up_q", VW_UI$up_file_q), file_in("up_meteo", VW_UI$up_file_meteo)),
+    t$div(class = "vw-file", t$label(class = "vw-file-lab", `for` = "vw-up-name", VW_UI$up_name),
+          t$input(type = "text", id = "vw-up-name", class = "vw-text", placeholder = VW_UI$up_name_ph, autocomplete = "off")),
+    t$div(class = "vw-btnrow",
+      t$button(type = "button", id = "vw-up-go", class = "vw-btn vw-btn-main", VW_UI$up_go),
+      t$button(type = "button", id = "vw-up-sample", class = "vw-link-btn", VW_UI$up_sample)),
+    t$p(class = "vw-ok vw-up-status", id = "vw-up-status", role = "status", hidden = NA),
+    t$ul(class = "vw-note vw-up-warn", id = "vw-up-warn", hidden = NA),
+    t$p(class = "vw-error", id = "vw-up-err", role = "alert", hidden = NA),
+    t$p(class = "vw-note", VW_UI$up_format),
+    t$p(class = "vw-note", if (webr) VW_UI$up_web else VW_UI$up_local),
+    t$h3(class = "vw-data-h", VW_UI$exp_title),
+    t$fieldset(class = "vw-fieldset", t$legend(VW_UI$exp_period),
+      radio("vw-exp-period", "year", VW_UI$exp_this_year, TRUE),
+      t$div(class = "vw-muted vw-exp-year", id = "vw-exp-year", ""),
+      radio("vw-exp-period", "custom", VW_UI$exp_custom),
+      t$div(class = "vw-exp-dates",
+        t$label(`for` = "vw-exp-from", VW_UI$exp_from), t$input(type = "date", id = "vw-exp-from", class = "vw-date"),
+        t$label(`for` = "vw-exp-to", VW_UI$exp_to), t$input(type = "date", id = "vw-exp-to", class = "vw-date"))),
+    t$fieldset(class = "vw-fieldset", t$legend(VW_UI$exp_fmt),
+      radio("vw-exp-fmt", "comma", VW_EXPORT_FMT[["comma"]], TRUE), radio("vw-exp-fmt", "excel", VW_EXPORT_FMT[["excel"]])),
+    t$div(class = "vw-exp-files",
+      lapply(names(VW_EXPORT_WHAT), function(k) t$button(type = "button", class = "vw-btn vw-exp-btn", `data-what` = k, VW_EXPORT_WHAT[[k]]))),
+    t$p(class = "vw-ok", id = "vw-exp-status", role = "status", hidden = NA),
+    t$p(class = "vw-error", id = "vw-exp-err", role = "alert", hidden = NA),
+    t$p(class = "vw-note", VW_UI$exp_note))
+}
+
 vw_ui <- function(ctx) {
   P <- ctx$P
   ex <- vw_read_examples(ctx$paths$app)
@@ -128,7 +170,8 @@ vw_ui <- function(ctx) {
                          `aria-label` = VW_UI$year_next, "▶")),
     shiny::div(class = "vw-seg vw-mode", role = "radiogroup", `aria-label` = "окно года",
       shiny::tags$button(type = "button", class = "vw-seg-btn", role = "radio", `data-mode` = "cal", `aria-checked` = "true", VW_UI$cal),
-      shiny::tags$button(type = "button", class = "vw-seg-btn", role = "radio", `data-mode` = "hyd", `aria-checked` = "false", VW_UI$hyd)),
+      shiny::tags$button(type = "button", class = "vw-seg-btn", role = "radio", `data-mode` = "hyd", `aria-checked` = "false", VW_UI$hyd),
+      shiny::tags$button(type = "button", class = "vw-seg-btn", role = "radio", `data-mode` = "wm", `aria-checked` = "false", VW_UI$wm)),
     shiny::div(class = "vw-top-spacer"),
     shiny::tags$button(type = "button", id = "vw-help-btn", class = "vw-link-btn", `aria-expanded` = "false", VW_UI$help))
   panel <- function(id, key, h) shiny::div(class = "vw-panel", id = paste0("panel-", id), hidden = NA,
@@ -159,10 +202,14 @@ vw_ui <- function(ctx) {
       shiny::tags$button(type = "button", class = "vw-tab", role = "tab", id = "tabbtn-params", `aria-selected` = "true",
                          `aria-controls` = "tab-params", VW_UI$tab_params),
       shiny::tags$button(type = "button", class = "vw-tab", role = "tab", id = "tabbtn-ann", `aria-selected` = "false",
-                         `aria-controls` = "tab-ann", VW_UI$tab_ann, " ", shiny::textOutput("ann_n", inline = TRUE))),
+                         `aria-controls` = "tab-ann", VW_UI$tab_ann, " ", shiny::textOutput("ann_n", inline = TRUE)),
+      shiny::tags$button(type = "button", class = "vw-tab", role = "tab", id = "tabbtn-data", `aria-selected` = "false",
+                         `aria-controls` = "tab-data", VW_UI$tab_data)),
     shiny::tags$section(class = "vw-tabpanel vw-tab-params", id = "tab-params", role = "tabpanel", vw_params_tab(P)),
     shiny::tags$section(class = "vw-tabpanel vw-tab-ann", id = "tab-ann", role = "tabpanel", hidden = NA,
-                        shiny::uiOutput("ann_list")))
+                        shiny::uiOutput("ann_list")),
+    shiny::tags$section(class = "vw-tabpanel vw-tab-data", id = "tab-data", role = "tabpanel", hidden = NA,
+                        vw_data_tab(isTRUE(ctx$webr))))
   shiny::tagList(
     shiny::tags$head(
       shiny::tags$meta(name = "viewport", content = "width=device-width, initial-scale=1"),

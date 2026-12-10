@@ -265,6 +265,50 @@
     }
     qs('#tabbtn-params').addEventListener('click', function () { selectTab('params'); });
     qs('#tabbtn-ann').addEventListener('click', function () { selectTab('ann'); });
+    qs('#tabbtn-data').addEventListener('click', function () { selectTab('data'); });
+
+    // вкладка «данные»: загрузка своих рядов
+    var upMode = 'one';
+    qsa('.vw-up-mode .vw-seg-btn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        upMode = b.dataset.up;
+        qsa('.vw-up-mode .vw-seg-btn').forEach(function (x) { x.setAttribute('aria-checked', x === b ? 'true' : 'false'); });
+        qs('.vw-up-one').hidden = upMode !== 'one'; qs('.vw-up-two').hidden = upMode !== 'two';
+      });
+    });
+    function upMsg(ok, text, warn) {
+      var st = qs('#vw-up-status'), er = qs('#vw-up-err'), wl = qs('#vw-up-warn');
+      st.hidden = !ok || !text; er.hidden = ok || !text; wl.innerHTML = ''; wl.hidden = true;
+      if (ok) st.textContent = text || ''; else er.textContent = text || '';
+      [].concat(warn || []).forEach(function (w) { var li = document.createElement('li'); li.textContent = w; wl.appendChild(li); wl.hidden = false; });
+    }
+    qs('#vw-up-go').addEventListener('click', function () {
+      var ids = upMode === 'two' ? ['#up_q', '#up_meteo'] : ['#up_all'];
+      var nf = ids.filter(function (id) { var f = qs(id); return f && f.files && f.files.length; }).length;
+      var big = ids.map(function (id) { var f = qs(id); return f && f.files && f.files[0]; })
+        .filter(function (f) { return f && f.size > CFG.up_max_mb * 1024 * 1024; })[0];
+      if (big) { upMsg(false, CFG.msg.up_too_big.replace('%s', big.name).replace('%d', CFG.up_max_mb), []); return; }
+      upMsg(true, CFG.msg.up_busy, []);
+      setInput('up_go', { mode: upMode, name: qs('#vw-up-name').value, files: nf, nonce: nonce() }, true);
+    });
+    qs('#vw-up-sample').addEventListener('click', function () { setInput('up_sample', nonce(), true); });
+
+    // вкладка «данные»: выгрузка
+    function expPeriod() { var r = qs('input[name="vw-exp-period"]:checked'); return r ? r.value : 'year'; }
+    function expSync() { qs('.vw-exp-dates').classList.toggle('is-off', expPeriod() !== 'custom'); }
+    qsa('input[name="vw-exp-period"]').forEach(function (r) { r.addEventListener('change', expSync); });
+    qsa('.vw-date').forEach(function (d) {
+      d.addEventListener('change', function () { var c = qs('input[name="vw-exp-period"][value="custom"]'); c.checked = true; expSync(); });
+    });
+    expSync();
+    qsa('.vw-exp-btn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var f = qs('input[name="vw-exp-fmt"]:checked');
+        qs('#vw-exp-err').hidden = true; qs('#vw-exp-status').hidden = true;
+        setInput('export', { what: b.dataset.what, period: expPeriod(), from: qs('#vw-exp-from').value, to: qs('#vw-exp-to').value,
+                             fmt: f ? f.value : 'comma', nonce: nonce() }, true);
+      });
+    });
 
     // подсказки и «?»
     document.addEventListener('mouseover', function (e) { var el = e.target.closest && e.target.closest('[data-tip]'); if (el && el !== tipOwner) showTip(el); });
@@ -355,6 +399,25 @@
       e.textContent = m.text; e.hidden = false;
     });
     Shiny.addCustomMessageHandler('vw-ann-saved', function (m) { var e = qs('#vw-ann-tab-err'); if (e) e.hidden = true; });
+    // скачивание: текст CSV -> Blob -> <a download>; для Excel — метка UTF-8 (BOM)
+    Shiny.addCustomMessageHandler('vw-download', function (m) {
+      var blob = new Blob([(m.bom ? '\ufeff' : '') + m.text], { type: 'text/csv;charset=utf-8' });
+      var a = document.createElement('a'), url = URL.createObjectURL(blob);
+      a.href = url; a.download = m.name; a.style.display = 'none'; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 1000);
+      var st = qs('#vw-exp-status'); if (st && m.note) { st.textContent = m.note; st.hidden = false; }
+    });
+    Shiny.addCustomMessageHandler('vw-export-error', function (m) { var e = qs('#vw-exp-err'); e.textContent = m.text; e.hidden = false; });
+    Shiny.addCustomMessageHandler('vw-window', function (m) {
+      qs('#vw-exp-year').textContent = m.text;
+      ['#vw-exp-from', '#vw-exp-to'].forEach(function (id, i) {
+        var d = qs(id); d.min = m.min; d.max = m.max;
+        if (!d.value || d.value < m.min || d.value > m.max) d.value = i ? m.max : m.min;
+      });
+    });
+    Shiny.addCustomMessageHandler('vw-up-result', function (m) {
+      upMsg(!!m.ok, m.text, m.warn);
+    });
 
     if (window.jQuery) {
       jQuery(document).on('shiny:connected', function () {

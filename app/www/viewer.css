@@ -233,3 +233,31 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* --- подсказка ----------------------------------------------------------------------------------------- */
 .vw-tip { position: fixed; z-index: 100; max-width: 300px; background: var(--ink); color: #fff; font-size: 13px; line-height: 1.35;
   padding: 6px 9px; border-radius: 3px; pointer-events: none; }
+
+/* --- вкладка «данные» (запрос №7): загрузка своих рядов и выгрузка ---------------------------------------------- */
+.vw-data { padding-top: 4px; }
+.vw-data-h { font-size: 15px; margin: 12px 0 8px 0; }
+.vw-data-h:first-child { margin-top: 6px; }
+.vw-data-h + .vw-seg, .vw-up-mode { margin-bottom: 8px; }
+.vw-file { display: flex; flex-direction: column; gap: 2px; margin: 0 0 8px 0; }
+.vw-file-lab { font-size: 13px; color: var(--ink2); }
+.vw-file-input { font-size: 13px; max-width: 100%; }
+.vw-file-input::file-selector-button { font: inherit; height: 28px; padding: 0 10px; margin-right: 8px; border: 1px solid var(--ink);
+  background: var(--surface); color: var(--ink); border-radius: 3px; cursor: pointer; }
+.vw-text, .vw-date { height: 30px; border: 1px solid var(--line); border-radius: 3px; padding: 0 8px; background: var(--surface); }
+.vw-text { width: 100%; }
+.vw-date { width: 132px; }
+.vw-fieldset { border: 0; padding: 0; margin: 0 0 8px 0; min-width: 0; }
+.vw-fieldset legend { padding: 0; font-size: 13px; color: var(--ink2); margin-bottom: 2px; }
+.vw-radio { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 2px 0; }
+.vw-radio input { margin: 0; width: 15px; height: 15px; accent-color: var(--ink); }
+.vw-exp-year { font-size: 13px; margin: -2px 0 2px 21px; }
+.vw-exp-dates { display: flex; align-items: center; gap: 6px; margin: 2px 0 0 21px; font-size: 13px; color: var(--ink2); }
+.vw-exp-dates.is-off { opacity: .55; }
+.vw-exp-files { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 4px 0 6px 0; }
+.vw-exp-files .vw-btn { height: 32px; padding: 0 8px; font-size: 14px; }
+.vw-up-status, #vw-exp-status { font-weight: 400; font-size: 13px; margin: 4px 0; }
+.vw-up-warn { margin: 2px 0 4px 0; padding-left: 18px; }
+.vw-data .vw-note { margin: 6px 0; }
+.vw-mode .vw-seg-btn { padding: 4px 10px; }
+.vw-river { max-width: 240px; }

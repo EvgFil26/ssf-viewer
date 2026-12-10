@@ -245,9 +245,11 @@ vw_compute <- function(P, df, p) {
     daily[[paste0("ref_", k)]] <- if (is.null(v)) rep(NA_real_, length(i)) else as.numeric(v[i])
   }
   ev <- attr(res, "events")
+  snow <- attr(res, "snow")
   list(daily = daily, events = if (is.null(ev)) NULL else as.data.frame(ev),
        tree = if (is.null(ev)) NULL else attr(ev, "tree"),
-       snow = attr(res, "snow"), lag_median = as.numeric(attr(res, "tau")), params = p, resolved = pr)
+       snow = snow, lag_median = as.numeric(attr(res, "tau")), params = p, resolved = pr,
+       bounds = vw_year_bounds(daily, snow, pr$SNOW_EPS %||% 0))
 }
 vw_cache <- new.env(parent = emptyenv())
 vw_run <- function(P, river, df, p, cache = vw_cache, max_n = 40) {
@@ -261,17 +263,84 @@ vw_run <- function(P, river, df, p, cache = vw_cache, max_n = 40) {
 }
 
 # --- Окно года ------------------------------------------------------------------------------------------
-# "cal" — 01.01–31.12; "hyd" — границы гидрологического года модели (attr snow: wy_start, wy_end),
-# запасной вариант 01.09 предыдущего – 31.08 года
-vw_window <- function(year, mode = "cal", snow = NULL) {
-  if (identical(mode, "hyd")) {
+# Окно показа и выгрузки (на расчёт не влияет). Год окна помечается годом весны Y.
+#   "cal"   — календарный: 01.01–31.12 года Y;
+#   "hyd"   — гидрологический (запрос №7): от начала зимы осенью Y−1 до дня перед началом зимы осенью Y.
+#             Начало зимы — первый день в 01.09(Y−1)…31.01(Y), с которого снегозапас модели держится не меньше
+#             VW_WINTER_MIN_DAYS сут подряд; не нашлось (снега нет) — 01.12(Y−1);
+#   "wm"    — водохозяйственный: от начала половодья года Y (t_on модели, метка «половодье с …») до дня перед
+#             началом половодья Y+1; года без t_on — средний по реке день года начала половодья, нет ни одного — 01.03;
+#   "model" — граница гидрологического года в самой модели (минимум Q 15.07–15.09; attr snow: wy_start, wy_end),
+#             запасной вариант 01.09(Y−1)–31.08(Y). В интерфейсе не показывается, нужен тестам.
+# r — результат vw_run / vw_compute (границы hyd и wm берутся из r$bounds); для "model" можно передать r$snow.
+VW_WIN_MODES <- c("cal", "hyd", "wm")
+VW_WINTER_MIN_DAYS <- 30L
+VW_WM_FALLBACK_MD <- "03-01"
+VW_HYD_FALLBACK_MD <- "12-01"
+
+# Начала гидрологических (по началу зимы) и водохозяйственных лет для всех лет ряда, предыдущего за первым и
+# следующего за последним (чтобы окна первого и последнего года ряда стыковались с соседними без пропусков).
+# daily — суточная таблица расчёта (Date, Hsnow), snow — attr(res, "snow") (wy, t_on), snow_eps — порог «снег лежит».
+vw_year_bounds <- function(daily, snow, snow_eps = 0) {
+  yrs <- as.integer(format(daily$Date, "%Y")); ys <- seq(min(yrs) - 1L, max(yrs) + 1L)
+  # длина серии «снег лежит» начиная с каждого дня
+  snowy <- !is.na(daily$Hsnow) & daily$Hsnow > snow_eps
+  n <- length(snowy); runl <- integer(n); acc <- 0L
+  for (k in rev(seq_len(n))) { acc <- if (snowy[k]) acc + 1L else 0L; runl[k] <- acc }
+  hyd <- rep(as.Date(NA), length(ys)); hyd_fb <- rep(TRUE, length(ys))
+  for (j in seq_along(ys)) {
+    y <- ys[j]
+    i <- which(daily$Date >= as.Date(sprintf("%d-09-01", y - 1L)) & daily$Date <= as.Date(sprintf("%d-01-31", y)) &
+               runl >= VW_WINTER_MIN_DAYS)
+    if (length(i)) { hyd[j] <- daily$Date[i[1]]; hyd_fb[j] <- FALSE }
+    else hyd[j] <- as.Date(sprintf("%d-%s", y - 1L, VW_HYD_FALLBACK_MD))
+  }
+  ton <- if (!is.null(snow) && nrow(snow) && !is.null(snow$t_on)) snow$t_on[match(ys, snow$wy)] else rep(as.Date(NA), length(ys))
+  ton <- as.Date(ton)
+  ok <- !is.na(ton)
+  doy <- as.integer(format(ton[ok], "%j"))
+  mean_doy <- if (length(doy)) as.integer(round(mean(doy))) else NA_integer_
+  wm <- ton; wm_fb <- !ok
+  for (j in which(!ok)) {
+    wm[j] <- if (is.na(mean_doy)) as.Date(sprintf("%d-%s", ys[j], VW_WM_FALLBACK_MD))
+             else as.Date(sprintf("%d-01-01", ys[j])) + (mean_doy - 1L)
+  }
+  data.frame(year = ys, hyd_start = hyd, hyd_fb = hyd_fb, wm_start = wm, wm_fb = wm_fb,
+             wm_none = rep(is.na(mean_doy), length(ys)))
+}
+
+vw_window <- function(year, mode = "cal", r = NULL) {
+  year <- as.integer(year)
+  if (identical(mode, "model")) {
+    snow <- if (is.data.frame(r)) r else r$snow
     if (!is.null(snow) && nrow(snow)) {
       i <- which(snow$wy == year)
       if (length(i) == 1 && !is.na(snow$wy_start[i]) && !is.na(snow$wy_end[i])) return(c(snow$wy_start[i], snow$wy_end[i]))
     }
     return(as.Date(sprintf(c("%d-09-01", "%d-08-31"), c(year - 1, year))))
   }
+  if (mode %in% c("hyd", "wm")) {
+    b <- if (is.list(r) && !is.data.frame(r)) r$bounds else NULL
+    col <- if (mode == "hyd") "hyd_start" else "wm_start"
+    if (!is.null(b)) {
+      i <- match(c(year, year + 1L), b$year)
+      if (!anyNA(i)) return(c(b[[col]][i[1]], b[[col]][i[2]] - 1))
+    }
+    # без расчёта — запасные даты
+    md <- if (mode == "hyd") VW_HYD_FALLBACK_MD else VW_WM_FALLBACK_MD
+    y0 <- if (mode == "hyd") year - 1L else year
+    return(c(as.Date(sprintf("%d-%s", y0, md)), as.Date(sprintf("%d-%s", y0 + 1L, md)) - 1))
+  }
   as.Date(sprintf(c("%d-01-01", "%d-12-31"), year))
+}
+# Пояснение к окну: даты и запасной ли вариант начала (для подписи под таблицей долей и для выгрузки)
+vw_window_info <- function(year, mode, r) {
+  w <- vw_window(year, mode, r)
+  b <- if (is.list(r) && !is.data.frame(r)) r$bounds else NULL
+  i <- if (is.null(b)) NA_integer_ else match(as.integer(year), b$year)
+  fb <- if (is.na(i)) TRUE else if (mode == "hyd") b$hyd_fb[i] else if (mode == "wm") b$wm_fb[i] else FALSE
+  none <- if (is.na(i) || mode != "wm") FALSE else b$wm_none[i]
+  list(win = w, mode = mode, fallback = isTRUE(fb), none = isTRUE(none))
 }
 vw_years <- function(df) {
   y <- as.integer(format(df$Date[!is.na(df$Q)], "%Y")); seq(min(y), max(y))

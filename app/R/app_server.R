@@ -2,9 +2,12 @@
 # app_server.R — контекст (прототип с кешем дерева, ряды) и сервер просмотрщика v2.
 # Протокол с клиентом (www/viewer.js):
 #   клиент -> recalc {значения ползунков, nonce}; nav {what: year|river, step}; river, year, win_mode, show_prev,
-#             hydro_brush, hydro_hover, clear_sel, ann_save {should_be, comment}, ann_go, ann_del, ann_apply
+#             hydro_brush, hydro_hover, clear_sel, ann_save {should_be, comment}, ann_go, ann_del, ann_apply,
+#             export {what, period: year|custom, from, to, fmt, nonce}; up_all, up_q, up_meteo (файлы);
+#             up_go {mode: one|two, name, nonce}; up_sample {nonce}
 #   сервер -> vw-computed {params, ms, cached, nonce}; vw-error {text, nonce}; vw-set-params {params};
-#             vw-ann-error {text}; vw-ann-saved {id}
+#             vw-ann-error {text}; vw-ann-saved {id}; vw-window {from, to, text, min, max};
+#             vw-download {name, text, bom}; vw-export-error {text}; vw-up-result {ok, text, warn}
 # =====================================================================
 
 vw_context <- function(app_dir = vw_app_dir(), ann_file = NULL) {
@@ -13,6 +16,9 @@ vw_context <- function(app_dir = vw_app_dir(), ann_file = NULL) {
   ctx <- new.env(parent = emptyenv())
   ctx$paths <- pa; ctx$P <- vw_load_proto(pa$proto); ctx$rivers <- new.env(parent = emptyenv())
   ctx$sets <- vw_snow_sets(ctx$P)
+  ctx$webr <- identical(R.version$os, "emscripten")   # публичная версия в браузере (shinylive)
+  # загрузка своих рядов: предел размера файла как в upload.R (по умолчанию shiny принимает до 5 МБ)
+  if (is.null(getOption("shiny.maxRequestSize"))) options(shiny.maxRequestSize = VW_UP_MAX_MB * 1024^2)
   # Список рек — по файлам *.csv в папке рек (vw_list_rivers); первая открываемая — Протва, если она есть
   ctx$river_ids <- vw_list_rivers(pa$rivers)
   ctx$default_river <- if ("protva" %in% ctx$river_ids) "protva" else ctx$river_ids[1]
@@ -32,6 +38,19 @@ vw_fmt_q <- function(x) {
   gsub("-", "−", formatC(x, format = "f", digits = if (abs(x) >= 100) 0 else if (abs(x) >= 10) 1 else 2), fixed = TRUE)
 }
 vw_ddmm <- function(d) format(as.Date(d), "%d.%m")
+
+# Подпись к окну года (гидрологический и водохозяйственный год — даты и откуда взято начало)
+vw_window_note <- function(year, mode, r) {
+  if (!mode %in% c("hyd", "wm")) return(NULL)
+  wi <- vw_window_info(year, mode, r); d <- function(x) format(x, "%d.%m.%Y")
+  txt <- if (mode == "hyd") {
+    if (wi$fallback) sprintf(VW_MSG$win_hyd_fb, as.integer(year), d(wi$win[1]), d(wi$win[2]))
+    else sprintf(VW_MSG$win_hyd, as.integer(year), d(wi$win[1]), d(wi$win[2]), VW_WINTER_MIN_DAYS)
+  } else if (wi$none) sprintf(VW_MSG$win_wm_none, as.integer(year), d(wi$win[1]), d(wi$win[2]))
+    else if (wi$fallback) sprintf(VW_MSG$win_wm_fb, as.integer(year), d(wi$win[1]), d(wi$win[2]))
+    else sprintf(VW_MSG$win_wm, as.integer(year), d(wi$win[1]), d(wi$win[2]))
+  htmltools::tags$p(class = "vw-note vw-win-note", txt)
+}
 
 # Таблица долей года (она же легенда): SSF, grwat, разница, «до пересчёта»
 vw_shares_table <- function(m, mp = NULL) {
@@ -80,11 +99,21 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       if (!is.null(on_send)) on_send(type, msg)
       session$sendCustomMessage(type, msg)
     }
+    # --- свои ряды сессии (загрузка пользователя) ------------------------------------------------------------
+    user <- new.env(parent = emptyenv()); user_ids <- shiny::reactiveVal(character(0)); user_names <- list()
+    ids_all <- shiny::reactive(c(ctx$river_ids, user_ids()))
+    get_df <- function(rv) if (!is.null(user[[rv]])) user[[rv]] else ctx$river(rv)
+    rname <- function(rv) if (!is.null(user_names[[rv]])) user_names[[rv]] else vw_river_name(rv)
+    push_rivers <- function(selected) {
+      ids <- ids_all()
+      shiny::updateSelectInput(session, "river", choices = stats::setNames(ids, vapply(ids, rname, "")), selected = selected)
+    }
+
     # --- река, год, окно ---------------------------------------------------------------------------------
     river <- shiny::reactiveVal(ctx$default_river); yr <- shiny::reactiveVal(ctx$default_year)
-    river_df <- shiny::reactive(ctx$river(river()))
+    river_df <- shiny::reactive(get_df(river()))
     years <- shiny::reactive(vw_years(river_df()))
-    mode <- shiny::reactive(if (identical(input$win_mode, "hyd")) "hyd" else "cal")
+    mode <- shiny::reactive(if (isTRUE(input$win_mode %in% VW_WIN_MODES)) input$win_mode else "cal")
     push_years <- function() shiny::updateSelectInput(session, "year", choices = rev(years()), selected = yr())
     set_year <- function(y) { y <- as.integer(y); if (!y %in% years()) return(); yr(y); shiny::updateSelectInput(session, "year", selected = y) }
     shiny::observeEvent(input$year, {
@@ -96,9 +125,9 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       if (length(cand)) { set_year(if (dir < 0) max(cand) else min(cand)); sel(NULL) }
     }
     set_river <- function(rv, year = NULL) {
-      if (!rv %in% ctx$river_ids || identical(rv, river())) { if (!is.null(year)) set_year(year); return() }
+      if (!rv %in% ids_all() || identical(rv, river())) { if (!is.null(year)) set_year(year); return() }
       # ряд коллеги может не читаться (даты, нечисловые столбцы) — сообщение вместо падения сессии
-      e <- tryCatch({ ctx$river(rv); NULL }, error = function(e) conditionMessage(e))
+      e <- tryCatch({ get_df(rv); NULL }, error = function(e) conditionMessage(e))
       if (!is.null(e)) {
         shiny::updateSelectInput(session, "river", selected = river())
         send("vw-error", list(text = sprintf(VW_MSG$river_error, e, file.path(ctx$paths$rivers, paste0(rv, ".csv"))),
@@ -116,12 +145,12 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       n <- input$nav; st <- as.integer(n$step %||% 0)
       if (identical(n$what, "year")) step_year(st)
       else if (identical(n$what, "river")) {
-        i <- match(river(), ctx$river_ids) + st
-        if (i >= 1 && i <= length(ctx$river_ids)) set_river(ctx$river_ids[i])
+        ids <- ids_all(); i <- match(river(), ids) + st
+        if (i >= 1 && i <= length(ids)) set_river(ids[i])
       }
     })
     win <- shiny::reactive({
-      r <- cur(); vw_window(yr(), mode(), if (!is.null(r)) r$snow)
+      vw_window(yr(), mode(), cur())
     })
 
     # --- расчёт ------------------------------------------------------------------------------------------
@@ -134,7 +163,7 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       }
       key <- vw_key(rv, p); cached <- !is.null(vw_cache[[key]])
       t0 <- proc.time()[["elapsed"]]
-      r <- tryCatch(vw_run(P, rv, ctx$river(rv), p), error = function(e) e)
+      r <- tryCatch(vw_run(P, rv, get_df(rv), p), error = function(e) e)
       ms <- round(1000 * (proc.time()[["elapsed"]] - t0))
       if (inherits(r, "error")) {
         send("vw-error", list(text = sprintf(VW_MSG$calc_error, conditionMessage(r)), nonce = nonce)); return(FALSE)
@@ -157,7 +186,7 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
     prev_on <- shiny::reactive(if (show_prev()) prevr() else NULL)
     has_q <- shiny::reactive({ d <- vw_cut(cur(), win()); any(!is.na(d$Q)) })
     no_q_msg <- function() {
-      sprintf(VW_MSG$no_q, yr(), vw_river_name(river()),
+      sprintf(VW_MSG$no_q, yr(), rname(river()),
               paste(vw_near_years(river_df(), yr()), collapse = " и "))
     }
 
@@ -208,12 +237,81 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       ann_tick(ann_tick() + 1)
     })
 
+    # --- окно года для вкладки «данные» (выгрузка за показанный год) ------------------------------------------
+    shiny::observe({
+      shiny::req(cur()); w <- win(); d <- river_df(); qd <- range(d$Date[!is.na(d$Q)])
+      send("vw-window", list(from = format(w[1]), to = format(w[2]), min = format(qd[1]), max = format(qd[2]),
+                             text = sprintf(VW_UI$exp_year, vw_cap1(VW_UI[[mode()]]), yr(), format(w[1], "%d.%m.%Y"),
+                                            format(w[2], "%d.%m.%Y")),
+                             river = rname(river())))
+    })
+
+    # --- выгрузка -----------------------------------------------------------------------------------------
+    shiny::observeEvent(input$export, {
+      e <- input$export; r <- cur()
+      if (is.null(r)) return()
+      w <- if (identical(e$period, "custom")) as.Date(c(e$from %||% NA, e$to %||% NA), optional = TRUE) else win()
+      if (anyNA(w)) { send("vw-export-error", list(text = VW_MSG$exp_need_dates)); return() }
+      fmt <- if (identical(e$fmt, "excel")) "excel" else "comma"
+      what <- as.character(e$what %||% "")
+      out <- tryCatch(vw_export(r, what, river(), rname(river()), mode(), w[1], w[2], fmt), error = function(x) x)
+      if (inherits(out, "error")) { send("vw-export-error", list(text = sprintf(VW_MSG$exp_error, conditionMessage(out)))); return() }
+      send("vw-download", list(name = out$name, text = out$text, bom = identical(fmt, "excel"),
+                               note = sprintf(VW_MSG$exp_done, out$name, out$rows)))
+    })
+
+    # --- загрузка своих данных -----------------------------------------------------------------------------
+    # Нажатие «Загрузить» может прийти раньше, чем файл дошёл до сервера: тогда запрос ждёт файла (up_wait).
+    up_wait <- shiny::reactiveVal(NULL)
+    up_ready <- function(g) {
+      n <- as.integer(g$files %||% 0L)
+      if (identical(g$mode, "two")) n < 2 || (!is.null(input$up_q) && !is.null(input$up_meteo)) else n < 1 || !is.null(input$up_all)
+    }
+    shiny::observeEvent(input$up_go, { g <- input$up_go; if (up_ready(g)) do_upload(g) else up_wait(g) })
+    shiny::observeEvent(list(input$up_all, input$up_q, input$up_meteo), {
+      g <- up_wait(); if (!is.null(g) && up_ready(g)) { up_wait(NULL); do_upload(g) }
+    }, ignoreInit = TRUE)
+    do_upload <- function(g) {
+      two <- identical(g$mode, "two")
+      fa <- input$up_all; fq <- input$up_q; fm <- input$up_meteo
+      res <- tryCatch({
+        if (two) {
+          if (is.null(fq) || is.null(fm)) stop(VW_MSG$up_need_two, call. = FALSE)
+          vw_up_load(q = fq$datapath[1], meteo = fm$datapath[1], labels = list(q = fq$name[1], meteo = fm$name[1]))
+        } else {
+          if (is.null(fa)) stop(VW_MSG$up_need_one, call. = FALSE)
+          vw_up_load(all = fa$datapath[1], labels = list(all = fa$name[1]))
+        }
+      }, error = function(x) x)
+      if (inherits(res, "error")) {
+        send("vw-up-result", list(ok = FALSE, text = sprintf(VW_MSG$up_error, conditionMessage(res)), warn = list()))
+        return()
+      }
+      id <- vw_up_id(res$df)
+      nm <- trimws(as.character(g$name %||% ""))
+      if (!nzchar(nm)) nm <- user_names[[id]] %||% sub("\\.[^.]*$", "", if (two) fq$name[1] else fa$name[1])
+      assign(id, res$df, envir = user); user_names[[id]] <<- nm
+      if (!id %in% user_ids()) user_ids(c(user_ids(), id))
+      i <- res$info
+      send("vw-up-result", list(ok = TRUE, warn = as.list(i$warn),
+        text = sprintf(VW_MSG$up_ok, nm, format(i$from, "%d.%m.%Y"), format(i$to, "%d.%m.%Y"), i$q_days, i$miss_q,
+                       i$miss_t, i$miss_p, if (i$has_ref) VW_MSG$up_has_ref else "")))
+      push_rivers(id)
+      set_river(id, vw_default_year(res$df))
+    }
+    shiny::observeEvent(input$up_sample, {
+      d <- river_df(); qd <- which(!is.na(d$Q)); i <- qd[1]:min(qd[1] + 729L, nrow(d))
+      s <- data.frame(Date = format(d$Date[i]), Q = d$Q[i], Temp = d$Temp[i], Prec = d$Prec[i])
+      send("vw-download", list(name = "ssf_obrazec_dannyh.csv", text = vw_csv_text_df(s, "comma"), bom = FALSE,
+                               note = VW_MSG$up_sample_done))
+    })
+
     # --- вывод ---------------------------------------------------------------------------------------------
     output$shares <- shiny::renderUI({
       shiny::req(cur())
       if (!has_q()) return(NULL)
       mp <- if (!is.null(prev_on())) vw_year_metrics(prev_on(), win()) else NULL
-      vw_shares_table(metrics(), mp)
+      shiny::tagList(vw_shares_table(metrics(), mp), vw_window_note(yr(), mode(), cur()))
     })
     output$hydro <- shiny::renderPlot({
       shiny::req(cur())
@@ -281,7 +379,7 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
         t$li(class = paste("vw-ann", if (is_act) "vw-ann-active"), `data-id` = x$id,
           t$button(type = "button", class = "vw-ann-go", `data-id` = x$id,
             t$span(class = "vw-ann-num", sprintf("№%d", as.integer(x$id))),
-            t$span(class = "vw-ann-where", sprintf("%s %d · %s", vw_river_name(x$river), as.integer(x$year),
+            t$span(class = "vw-ann-where", sprintf("%s %d · %s", rname(x$river), as.integer(x$year),
                                                    sprintf(VW_UI$ann_dates, vw_ddmm(x$date_from), vw_ddmm(x$date_to)))),
             t$span(class = "vw-ann-what", VW_SHOULD_NAME[[x$should_be]] %||% x$should_be),
             if (nzchar(x$comment)) t$span(class = "vw-ann-comment", x$comment)),

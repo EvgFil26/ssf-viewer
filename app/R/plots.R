@@ -162,12 +162,16 @@ vw_plot_hydro <- function(r, win, ann = NULL, prev = NULL, height_px = 420, widt
       m$lab <- sprintf(m$txt, format(m$Date, "%d.%m")); m <- m[order(m$Date), ]
       ndays <- as.numeric(diff(win)) + 1; ppd <- max(width_px - VW_MARGIN_L - VW_MARGIN_R, 200) / ndays
       right <- as.numeric(m$Date - win[1]) > 0.82 * ndays
-      x0 <- ifelse(right, as.numeric(m$Date - win[1]) * ppd - 7.5 * nchar(m$lab) - 8, as.numeric(m$Date - win[1]) * ppd + 6)
+      # подпись не залезает под подпись оси «Q, м³/с» слева сверху (в водохозяйственном окне половодье — у левого края)
+      uw <- 7.5 * nchar(VW_UI$unit_q) + 14
+      x0 <- ifelse(right, as.numeric(m$Date - win[1]) * ppd - 7.5 * nchar(m$lab) - 8,
+                   pmax(as.numeric(m$Date - win[1]) * ppd + 6, uw))
       x1 <- x0 + 7.5 * nchar(m$lab) + 8
       lev <- integer(nrow(m)); for (i in seq_len(nrow(m))[-1]) if (x0[i] < x1[i - 1] + 8 && lev[i - 1] == 0) lev[i] <- 1L
+      tx <- ifelse(right, as.numeric(m$Date - win[1]) * ppd - 6, ifelse(lev == 0, x0, as.numeric(m$Date - win[1]) * ppd + 6))
       g <- g + ggplot2::annotate("point", x = m$Date, y = qtop - (5 + 15 * lev) * u, shape = 25, size = 1.8, fill = VW_INK2,
                                  colour = VW_INK2) +
-        ggplot2::annotate("text", x = m$Date + ifelse(right, -6, 6) / ppd, y = qtop - (1 + 15 * lev) * u,
+        ggplot2::annotate("text", x = win[1] + tx / ppd, y = qtop - (1 + 15 * lev) * u,
                           label = m$lab, hjust = ifelse(right, 1, 0), vjust = 1, family = VW_FONT, size = vw_fs(13),
                           colour = VW_INK2)
     }
