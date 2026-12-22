@@ -18,8 +18,9 @@ VW_COMP_LETTER <- c(Qspri = "П", Qrain = "Д", Qthaw = "О")
 VW_RIVERS  <- c("protva", "khoper", "unzha", "chegl", "sukhona", "norway")   # Норвегия последней
 VW_SHOULD  <- c("spring", "rain", "thaw", "base", "boundary_earlier", "boundary_later", "other")
 # Параметры расчёта, которые задаёт интерфейс: порядок на панели и в справке, ключ кеша, пометка, выгрузка.
-# base_method - текст (VW_BASE_METHODS), остальные - ползунки (VW_SLIDERS)
-VW_PARAM_KEYS <- c("mf", "t_thresh", "t_melt", "sig_levels", "noise_k", "wave_h", "base_method", "filter_a", "filter_k", "filter_c", "filter_aq")
+# base_method и expand - текст (VW_CHOICES), остальные - ползунки (VW_SLIDERS)
+VW_TEXT_KEYS <- c("base_method", "expand")
+VW_PARAM_KEYS <- c("mf", "t_thresh", "t_melt", "sig_levels", "noise_k", "wave_h", "expand", "base_method", "filter_a", "filter_k", "filter_c", "filter_aq")
 # В пометке — параметры панели. До v12 были и другие (набор снега, лаг, границы событий и др.): при чтении лишние столбцы
 # пропускаются, а перед первой записью в такой файл рядом остаётся его копия (<имя>_до_v12.csv). В файле v12 параметров
 # меньше: недостающие столбцы пустые, пустое значение — умолчание.
@@ -27,7 +28,7 @@ VW_ANN_COLS <- c("id", "created", "river", "year", "date_from", "date_to", VW_PA
                  "lag_median", "is_now", "share_Qbase", "share_Qspri", "share_Qrain", "share_Qthaw",
                  "ref_share_Qbase", "ref_share_Qspri", "ref_share_Qrain", "ref_share_Qthaw",
                  "events_now", "should_be", "comment")
-VW_ANN_NUM <- c("id", "year", setdiff(VW_PARAM_KEYS, "base_method"), "lag_median", grep("share_", VW_ANN_COLS, value = TRUE))
+VW_ANN_NUM <- c("id", "year", setdiff(VW_PARAM_KEYS, VW_TEXT_KEYS), "lag_median", grep("share_", VW_ANN_COLS, value = TRUE))
 # Константы, от которых зависит дерево Уиткина (ключ кеша дерева вместе с Q). Значимость (sig_levels, noise_k, wave_h) модель
 # проверяет после дерева, по готовому дереву, поэтому её здесь нет
 VW_TREE_CONST <- c("SIGMA_MIN", "SIGMA_MAX", "NUM_SIGMAS", "GAP_MAX", "SEG_MIN", "LXX_EPS_REL", "LXX_EPS_ABS",
@@ -128,6 +129,16 @@ vw_install_tree_cache <- function(P, max_n = 12) {
   P$.vw_tree_orig <- P$ssf_tree
   P$.vw_tree_cache <- new.env(parent = emptyenv())
   P$.vw_tree_stat <- c(hit = 0, miss = 0)
+  # смена способа раздвижения границ не требует нового сглаживания ряда: уровни σ последних рядов хранятся отдельно
+  if (!is.null(P$.ssf_scale_space)) {
+    ss0 <- P$.ssf_scale_space; mem <- new.env(parent = emptyenv()); mem$k <- mem$v <- list()
+    P$.ssf_scale_space <- function(q, sigmas, p) {
+      key <- rlang::hash(list(q, sigmas, p$.fix_lxx, p$LXX_EPS_REL, p$LXX_EPS_ABS)); i <- match(key, unlist(mem$k))
+      if (!is.na(i)) return(mem$v[[i]])
+      v <- ss0(q, sigmas, p); n <- length(mem$k); keep <- if (n >= 2) n else seq_len(n)
+      mem$k <- c(mem$k[keep], key); mem$v <- c(mem$v[keep], list(v)); v
+    }
+  }
   w <- function(Q, params = ssf_params()) {
     key <- rlang::hash(list(as.numeric(Q), lapply(VW_TREE_CONST, function(k) params[[k]])))
     ce <- .vw_tree_cache
@@ -180,9 +191,13 @@ vw_make_params <- function(P, ui = list()) {
   g <- function(k) if (is.null(ui[[k]])) d[[k]] else ui[[k]]
   args <- lapply(stats::setNames(VW_SLIDER_IDS, VW_SLIDER_IDS), function(k) {
     v <- vw_num1(g(k)); if (is.na(v)) stop(sprintf("параметр «%s» не задан числом", VW_SLIDERS[[k]]$name)); v })
-  bm <- as.character(unlist(g("base_method")))
-  if (length(bm) != 1 || !bm %in% names(VW_BASE_METHODS)) stop("неизвестный метод базисного стока")
-  do.call(P$ssf_params, c(args, base_method = bm))
+  for (k in VW_TEXT_KEYS) {
+    v <- as.character(unlist(g(k)))
+    if (length(v) != 1 || !v %in% names(VW_CHOICES[[k]]$names)) stop(sprintf("параметр «%s»: неизвестное значение", VW_CHOICES[[k]]$name))
+    args[[k]] <- v
+  }
+  if (!vw_param_active("expand", args$base_method)) args$expand <- d$expand      # метод Куделина - только от впадины до впадины
+  do.call(P$ssf_params, args)
 }
 # Обратно: параметры прототипа -> значения панели (для клиента)
 vw_ui_values <- function(p) stats::setNames(lapply(VW_PARAM_KEYS, function(k) p[[k]]), VW_PARAM_KEYS)
@@ -251,19 +266,15 @@ VW_HYD_FALLBACK_MD <- "12-01"
 # следующего за последним (чтобы окна первого и последнего года ряда стыковались с соседними без пропусков).
 # daily — суточная таблица расчёта (Date, Hsnow), snow — attr(res, "snow") (wy, t_on), snow_eps — порог «снег лежит».
 vw_year_bounds <- function(daily, snow, snow_eps = 0) {
-  yrs <- as.integer(format(daily$Date, "%Y")); ys <- seq(min(yrs) - 1L, max(yrs) + 1L)
-  # длина серии «снег лежит» начиная с каждого дня
-  snowy <- !is.na(daily$Hsnow) & daily$Hsnow > snow_eps
-  n <- length(snowy); runl <- integer(n); acc <- 0L
-  for (k in rev(seq_len(n))) { acc <- if (snowy[k]) acc + 1L else 0L; runl[k] <- acc }
-  hyd <- rep(as.Date(NA), length(ys)); hyd_fb <- rep(TRUE, length(ys))
-  for (j in seq_along(ys)) {
-    y <- ys[j]
-    i <- which(daily$Date >= as.Date(sprintf("%d-09-01", y - 1L)) & daily$Date <= as.Date(sprintf("%d-01-31", y)) &
-               runl >= VW_WINTER_MIN_DAYS)
-    if (length(i)) { hyd[j] <- daily$Date[i[1]]; hyd_fb[j] <- FALSE }
-    else hyd[j] <- as.Date(sprintf("%d-%s", y - 1L, VW_HYD_FALLBACK_MD))
-  }
+  day <- as.integer(daily$Date); lt <- as.POSIXlt(range(daily$Date))$year + 1900L; ys <- seq(lt[1] - 1L, lt[2] + 1L)
+  # дни, с которых снег лежит не меньше VW_WINTER_MIN_DAYS сут подряд
+  z <- rle(!is.na(daily$Hsnow) & daily$Hsnow > snow_eps); left <- rep(cumsum(z$lengths), z$lengths) - seq_along(day) + 1L
+  wd <- day[rep(z$values, z$lengths) & left >= VW_WINTER_MIN_DAYS]
+  # первый такой день в окне 01.09(Y-1)-31.01(Y), нет его — запасная дата
+  dd <- function(y, md) as.integer(as.Date(sprintf("%d-%s", y, md)))
+  first <- wd[findInterval(dd(ys - 1L, "09-01") - 1L, wd) + 1L]
+  hyd_fb <- is.na(first) | first > dd(ys, "01-31")
+  hyd <- as.Date(ifelse(hyd_fb, dd(ys - 1L, VW_HYD_FALLBACK_MD), first), origin = "1970-01-01")
   ton <- if (!is.null(snow) && nrow(snow) && !is.null(snow$t_on)) snow$t_on[match(ys, snow$wy)] else rep(as.Date(NA), length(ys))
   ton <- as.Date(ton)
   ok <- !is.na(ton)
@@ -311,10 +322,8 @@ vw_window_info <- function(year, mode, r) {
   none <- if (is.na(i) || mode != "wm") FALSE else b$wm_none[i]
   list(win = w, mode = mode, fallback = isTRUE(fb), none = isTRUE(none))
 }
-vw_years <- function(df) {
-  y <- as.integer(format(df$Date[!is.na(df$Q)], "%Y")); seq(min(y), max(y))
-}
-vw_years_with_q <- function(df) sort(unique(as.integer(format(df$Date[!is.na(df$Q)], "%Y"))))
+vw_years_with_q <- function(df) sort(unique(as.POSIXlt(df$Date[!is.na(df$Q)])$year + 1900L))
+vw_years <- function(df) { y <- vw_years_with_q(df); seq(as.integer(min(y)), as.integer(max(y))) }
 vw_near_years <- function(df, year, n = 2) {
   y <- vw_years_with_q(df); y <- y[order(abs(y - year), y)]; sort(utils::head(y, n))
 }
@@ -476,13 +485,13 @@ vw_ann_filled <- function(a, defaults) {
   # в v12 своего порога таяния не было: он равнялся границе снега и дождя
   if (empty("t_melt") && !empty("t_thresh")) a$t_melt <- a$t_thresh
   for (k in VW_SLIDER_IDS) if (empty(k)) a[[k]] <- defaults[[k]]
-  if (!isTRUE(a$base_method %in% names(VW_BASE_METHODS))) a$base_method <- defaults$base_method
+  for (k in VW_TEXT_KEYS) if (!isTRUE(a[[k]] %in% names(VW_CHOICES[[k]]$names))) a[[k]] <- defaults[[k]]      # до v14 границ в пометке не было
   a
 }
 # Значения панели из пометки (для «выставить параметры пометки»); пустые — умолчание
 vw_ui_from_ann <- function(a, defaults) vw_ui_values(vw_ann_filled(a, defaults))
 # Совпадают ли параметры пометки с показанным расчётом (пустые значения старой пометки — как умолчание); скрытые не сравниваются
 vw_ann_same_params <- function(a, p, defaults) {
-  a <- vw_ann_filled(a, defaults); k <- setdiff(vw_active_keys(p$base_method), "base_method")
-  identical(a$base_method, p$base_method) && isTRUE(all.equal(unname(unlist(a[k])), unname(unlist(p[k]))))
+  a <- vw_ann_filled(a, defaults); act <- vw_active_keys(p$base_method); k <- setdiff(act, VW_TEXT_KEYS)
+  all(vapply(intersect(act, VW_TEXT_KEYS), function(z) identical(a[[z]], p[[z]]), TRUE)) && isTRUE(all.equal(unname(unlist(a[k])), unname(unlist(p[k]))))
 }

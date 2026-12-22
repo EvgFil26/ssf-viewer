@@ -43,7 +43,13 @@
 
   /* --- состояние --- */
   function eqv(a, b) { return Math.abs(Number(a) - Number(b)) < EPS; }
-  function same(a, b, k) { return k === 'base_method' ? a[k] === b[k] : eqv(a[k], b[k]); }
+  function same(a, b, k) { return CFG.text_keys.indexOf(k) >= 0 ? a[k] === b[k] : eqv(a[k], b[k]); }
+  // набор снега, которому соответствуют ползунки (как vw_snow_set в texts.R)
+  function snowSet() {
+    return Object.keys(CFG.snow_sets).filter(function (n) {
+      return n !== 'custom' && CFG.snow_keys.every(function (k) { return eqv(S[k], CFG.snow_sets[n][k]); });
+    })[0] || 'custom';
+  }
   // действует ли параметр при методе базиса method (как vw_param_active в texts.R); недействующие ползунки скрыты
   function active(id, method) { var u = CFG.filter_use[id]; return !u || [].concat(u).indexOf(method) >= 0; }
   // чем состояние a отличается от расчёта b; скрытые при методе a параметры не считаются
@@ -64,12 +70,13 @@
         setVal(qs('#val-' + id), id, valueText(id, v), v);
       } else {
         var sel = qs('#sel-' + id); if (sel.value !== v) sel.value = v;
-        qs('#note-' + id).textContent = CFG.base_notes[v];
+        qs('#note-' + id).textContent = CFG.notes[id][v];
       }
       row.hidden = !active(id, S.base_method);
       row.classList.toggle('is-dirty', dirty.indexOf(id) >= 0);
       qs('.vw-reset1', row).hidden = same(S, D, id);
     });
+    var set = snowSet(); qs('#sel-snow_set').value = set; qs('#note-snow_set').textContent = CFG.snow_sets[set].note;
     // кнопка и строка состояния
     var btn = qs('#vw-recalc'), st = qs('#vw-status'), txt = qs('#vw-status-text');
     var isDirty = dirty.length > 0 && !!APPLIED;
@@ -163,7 +170,12 @@
       });
       sl.addEventListener('pointerup', function () { setTimeout(function () { sl.blur(); }, 0); });
     });
-    qs('#sel-base_method').addEventListener('change', function (e) { S.base_method = e.target.value; changed(); });
+    CFG.text_keys.forEach(function (k) { qs('#sel-' + k).addEventListener('change', function (e) { S[k] = e.target.value; changed(); }); });
+    qs('#sel-snow_set').addEventListener('change', function (e) {
+      var s = CFG.snow_sets[e.target.value];
+      if (s.mf !== undefined) CFG.snow_keys.forEach(function (k) { S[k] = s[k]; });
+      changed();
+    });
     qsa('.vw-reset1').forEach(function (b) {
       b.addEventListener('click', function () {
         var id = b.dataset.reset, D = CFG.defaults;

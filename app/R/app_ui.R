@@ -8,9 +8,10 @@
 vw_config_json <- function(P, rivers = VW_RIVERS) {
   jsonlite::toJSON(list(
     defaults = vw_defaults(P), sliders = VW_SLIDERS, ids = VW_SLIDER_IDS, keys = VW_PARAM_KEYS,
-    filter_use = VW_FILTER_USE, base_notes = as.list(VW_BASE_NOTES),
+    filter_use = VW_FILTER_USE, text_keys = VW_TEXT_KEYS, notes = lapply(VW_CHOICES, function(x) as.list(x$notes)),
+    snow_sets = VW_SNOW_SETS, snow_keys = VW_SNOW_KEYS,
     tips = VW_TIPS, msg = VW_MSG, up_max_mb = VW_UP_MAX_MB, ui = VW_UI[c("ms", "cached")],
-    names = c(lapply(VW_SLIDERS, `[[`, "name"), base_method = VW_UI$base_method), trim0 = VW_TRIM0,
+    names = c(lapply(VW_SLIDERS, `[[`, "name"), lapply(VW_CHOICES, `[[`, "name")), trim0 = VW_TRIM0,
     groups = VW_GROUPS, rivers = as.list(rivers)), auto_unbox = TRUE, digits = NA, null = "null")
 }
 
@@ -44,15 +45,23 @@ vw_slider_row <- function(id, def, method) {
                         `aria-describedby` = paste0("val-", id, " note-", id))),
     shiny::div(class = "vw-param-note", id = paste0("note-", id), s$note))
 }
-# Метод базисного стока — список; пояснение под ним — о выбранном методе (меняет viewer.js)
-vw_method_row <- function(def) {
-  shiny::div(class = "vw-param vw-param-method", `data-id` = "base_method",
+# Список (метод базисного стока, границы паводков, набор снега); пояснение под ним — о выбранном значении (меняет viewer.js)
+vw_select_row <- function(id, def, short, name, labels, note, reset = TRUE, hidden = FALSE) {
+  shiny::div(class = "vw-param vw-param-method", `data-id` = id, hidden = if (hidden) NA,
     shiny::div(class = "vw-param-head",
-      shiny::tags$label(class = "vw-param-name", `for` = "sel-base_method", VW_UI$base_method_short),
-      shiny::tags$select(id = "sel-base_method", class = "vw-method-select", `aria-describedby` = "note-base_method",
-        lapply(names(VW_BASE_METHODS), function(m) shiny::tags$option(value = m, selected = if (m == def) NA, VW_BASE_METHODS[[m]]))),
-      vw_reset1("base_method", VW_UI$base_method), vw_q(VW_TIPS$help, "base_method", VW_UI$base_method)),
-    shiny::div(class = "vw-param-note", id = "note-base_method", VW_BASE_NOTES[[def]]))
+      shiny::tags$label(class = "vw-param-name", `for` = paste0("sel-", id), short),
+      shiny::tags$select(id = paste0("sel-", id), class = "vw-method-select", `aria-describedby` = paste0("note-", id),
+        lapply(names(labels), function(m) shiny::tags$option(value = m, selected = if (m == def) NA, disabled = if (m == "custom") NA, labels[[m]]))),
+      if (reset) vw_reset1(id, name), vw_q(VW_TIPS$help, id, name)),
+    shiny::div(class = "vw-param-note", id = paste0("note-", id), note))
+}
+vw_choice_row <- function(id, d) {
+  x <- VW_CHOICES[[id]]
+  vw_select_row(id, d[[id]], x$short, x$name, x$names, x$notes[[d[[id]]]], hidden = !vw_param_active(id, d$base_method))
+}
+vw_snow_row <- function(d) {
+  k <- vw_snow_set(d)
+  vw_select_row("snow_set", k, VW_UI$snow_set_short, VW_UI$snow_set, vapply(VW_SNOW_SETS, `[[`, "", "name"), VW_SNOW_SETS[[k]]$note, reset = FALSE)
 }
 vw_group <- function(key) shiny::div(class = "vw-group", shiny::span(VW_GROUPS[[key]]))
 
@@ -60,8 +69,9 @@ vw_params_tab <- function(P) {
   d <- vw_defaults(P); g <- vapply(VW_SLIDERS, `[[`, "", "group")
   shiny::tagList(
     shiny::div(class = "vw-params-scroll",
-      lapply(names(VW_GROUPS), function(k) list(vw_group(k), if (k == "base") vw_method_row(d$base_method),
-                                                lapply(names(g)[g == k], function(id) vw_slider_row(id, d[[id]], d$base_method))))),
+      lapply(names(VW_GROUPS), function(k) list(vw_group(k), if (k == "snow") vw_snow_row(d), if (k == "base") vw_choice_row("base_method", d),
+                                                lapply(names(g)[g == k], function(id) vw_slider_row(id, d[[id]], d$base_method)),
+                                                if (k == "events") vw_choice_row("expand", d)))),
     shiny::div(class = "vw-recalc",
       shiny::div(class = "vw-status", id = "vw-status", `aria-live` = "polite",
                  shiny::span(id = "vw-status-text", VW_MSG$clean), shiny::span(class = "vw-ms", id = "vw-ms")),

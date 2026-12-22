@@ -85,7 +85,7 @@ vw_export_params <- function(r, river, river_name, mode, from, to) {
   p <- r$resolved %||% r$params
   keys <- vw_active_keys(p$base_method)               # без параметров чужих фильтров
   nm <- vapply(keys, function(k) {
-    if (k == "base_method") return(sprintf("%s: %s", VW_UI$base_method, VW_BASE_METHODS[[p$base_method]]))
+    if (k %in% VW_TEXT_KEYS) return(sprintf("%s: %s", VW_CHOICES[[k]]$name, VW_CHOICES[[k]]$names[[p[[k]]]]))
     x <- VW_SLIDERS[[k]]
     paste0(x$name, if (!is.null(x$mult)) ", доля среднего расхода года" else if (nzchar(x$unit)) paste0(", ", x$unit),
            if (!is.null(x$zero)) paste0(" (0 - ", x$zero, ")"))

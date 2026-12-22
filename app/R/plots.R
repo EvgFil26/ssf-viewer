@@ -271,6 +271,8 @@ vw_plot_tree <- function(r, win) {
   tr <- r$tree; d0 <- r$daily$Date[1]
   g <- ggplot2::ggplot()
   if (!is.null(tr) && nrow(tr)) {
+    # начало половодья уточнено по первому таянию: у значимого события левый край - как в полосе событий
+    k <- match(r$events$tid, seq_len(nrow(tr))); tr$xmin[k] <- pmax(tr$xmin[k], as.numeric(r$events$start - d0) + 1)
     t <- data.frame(x0 = d0 + (tr$xmin - 1), x1 = d0 + (tr$xmax - 1), y0 = tr$ymin, y1 = tr$ymax,
                     type = tr$type, sig = tr$is_significant & tr$type == "Peak", gen = tr$genesis)
     t <- t[t$x1 >= win[1] & t$x0 <= win[2], ]; t[c("x0", "x1")] <- vw_span(t$x0, t$x1, win)
