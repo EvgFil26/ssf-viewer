@@ -87,10 +87,7 @@ vw_plot_hydro <- function(r, win, ann = NULL, prev = NULL, height_px = 420, widt
   d <- vw_cut(r, win)
   ev <- vw_events_in(r, win[1], win[2])
   if (!is.null(ev) && nrow(ev)) { ev$depth <- vw_event_depth(ev); ev <- ev[ev$depth < 4, ] }
-  # события глубже выбранного уровня (event_level): в расчёте не участвуют, в полосе — бледные
-  hid <- r$hidden
-  if (!is.null(hid)) { hid <- hid[hid$start <= win[2] & hid$end >= win[1] & hid$level <= 4, ]; hid$depth <- hid$level - 1 }
-  nrow_b <- max(1, if (!is.null(ev) && nrow(ev)) max(ev$depth) + 1, if (!is.null(hid) && nrow(hid)) max(hid$depth) + 1)
+  nrow_b <- max(1, if (!is.null(ev) && nrow(ev)) max(ev$depth) + 1)
   row_px <- 9; gap_px <- 3; band_px <- 8 + nrow_b * (row_px + gap_px) + if (!is.null(prev)) 10 else 2
   panel_px <- max(height_px - 4 - 24, 160)
   head_px <- 54                                      # сверху: метки сезона в две строки и буквы над пиками
@@ -120,12 +117,6 @@ vw_plot_hydro <- function(r, win, ann = NULL, prev = NULL, height_px = 420, widt
     }
   }
   # полоса событий под нулём: строки по вложенности, засечка в день пика
-  if (!is.null(hid) && nrow(hid)) {
-    hid$y1 <- -(8 + hid$depth * (row_px + gap_px)) * u; hid$y0 <- hid$y1 - row_px * u
-    hid$x0 <- pmax(hid$start, win[1]) - 0.5; hid$x1 <- pmin(hid$end, win[2]) + 0.5
-    g <- g + ggplot2::geom_rect(ggplot2::aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1), data = hid, fill = "#E3E8EC",
-                                colour = "white", linewidth = vw_lw(1), inherit.aes = FALSE)
-  }
   if (!is.null(ev) && nrow(ev)) {
     ev$comp <- VW_GEN2COMP[ev$genesis]
     ev$y1 <- -(8 + ev$depth * (row_px + gap_px)) * u; ev$y0 <- ev$y1 - row_px * u
@@ -228,16 +219,12 @@ vw_plot_meteo <- function(r, win) {
       (if (!last) ggplot2::theme(axis.text.x = ggplot2::element_blank(), axis.ticks.x = ggplot2::element_blank()))
   }
   # температура и пороги
-  tr <- range(c(d$Temp, p$t_thresh, p$t_melt, 0), na.rm = TRUE); tr <- tr + c(-0.08, 0.25) * diff(tr)
+  tr <- range(c(d$Temp, p$t_thresh, 0), na.rm = TRUE); tr <- tr + c(-0.08, 0.25) * diff(tr)
   thr <- data.frame(y = p$t_thresh, lab = sprintf(VW_UI$thr_snow, vw_value_text("t_thresh", p$t_thresh)))
-  if (!isTRUE(all.equal(p$t_melt, p$t_thresh)))
-    thr <- rbind(thr, data.frame(y = p$t_melt, lab = sprintf(VW_UI$thr_melt, vw_value_text("t_melt", p$t_melt))))
-  else thr$lab <- paste0(thr$lab, " · ", sprintf(VW_UI$thr_melt, ""))
-  thr$lab <- trimws(thr$lab)
   gT <- ggplot2::ggplot() +
-    ggplot2::geom_hline(yintercept = thr$y, colour = VW_INK2, linewidth = vw_lw(1), linetype = c("solid", "22")[seq_len(nrow(thr))]) +
+    ggplot2::geom_hline(yintercept = thr$y, colour = VW_INK2, linewidth = vw_lw(1), linetype = "solid") +
     ggplot2::geom_line(ggplot2::aes(Date, Temp), data = d, colour = VW_METEO_COL[["temp"]], linewidth = vw_lw(1.2), na.rm = TRUE) +
-    ggplot2::annotate("label", x = win[2], y = thr$y, label = thr$lab, hjust = 1, vjust = c(-0.15, 1.15)[seq_len(nrow(thr))],
+    ggplot2::annotate("label", x = win[2], y = thr$y, label = thr$lab, hjust = 1, vjust = -0.15,
                       family = VW_FONT, size = vw_fs(12), colour = VW_INK2, fill = "#FFFFFFD9", border.colour = NA,
                       label.padding = ggplot2::unit(1.5, "pt"))
   gT <- row(gT, tr[1], tr[2], VW_UI$unit_t)

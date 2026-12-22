@@ -16,25 +16,18 @@
   function copy(o) { return JSON.parse(JSON.stringify(o)); }
 
   /* --- форматирование значений (как vw_value_text в texts.R) --- */
-  function doyText(d) {
-    var dt = new Date(Date.UTC(2001, 0, 1) + (Math.round(d) - 1) * 864e5);
-    return dt.getUTCDate() + ' ' + CFG.month_gen[dt.getUTCMonth()];
-  }
   function valueText(id, v) {
     var s = CFG.sliders[id];
     if (v === null || v === undefined || isNaN(v)) return '—';
-    if (id === 'spring_first_day') return doyText(v) + ' (день ' + Math.round(v) + ')';
-    if (id === 'lag_days' && Number(v) === 0) return CFG.ui.lag_auto;
-    var num = Number(v).toFixed(s.digits);
+    var num = (Number(v) * (s.mult || 1)).toFixed(s.digits);
     if ([].concat(CFG.trim0).indexOf(id) >= 0) num = num.replace(/0+$/, '').replace(/\.$/, '.0');
     num = num.replace('-', '−');
-    if ([].concat(CFG.no_unit).indexOf(id) >= 0) return num;
-    return num + ' ' + s.unit;
+    return s.unit ? num + ' ' + s.unit : num;
   }
 
   function setVal(el, id, txt) {
     var u = CFG.sliders[id].unit, i = txt.lastIndexOf(' ' + u);
-    if (id !== 'spring_first_day' && i > 0 && i + u.length + 1 === txt.length) {
+    if (u && i > 0 && i + u.length + 1 === txt.length) {
       el.innerHTML = '';
       el.appendChild(document.createTextNode(txt.slice(0, i) + ' '));
       var s = document.createElement('span'); s.className = 'vw-unit'; s.textContent = u; el.appendChild(s);
@@ -42,88 +35,24 @@
   }
 
   /* --- состояние --- */
-  function eff(st, id) { return (id === 't_melt' && st.t_melt_same) ? st.t_thresh : st[id]; }
   function eqv(a, b) { return Math.abs(Number(a) - Number(b)) < EPS; }
-  // действует ли параметр при базисе и фильтре состояния st (как vw_param_active в texts.R)
-  function active(st, id) {
-    var u = CFG.filter_use[id];
-    if (!u) return true;
-    return st.base === 'B0' && [].concat(u).indexOf(st.base_method) >= 0;
-  }
   function changedKeys(a, b) {
-    var out = [];
-    if (!a || !b) return out;
-    // параметр фильтра, не действующий ни в одном из двух состояний, на расчёт не влияет — не считается изменённым
-    CFG.ids.forEach(function (id) { if ((active(a, id) || active(b, id)) && !eqv(eff(a, id), eff(b, id))) out.push(id); });
-    if (a.base !== b.base) out.push('base');
-    if ((a.base === 'B0' || b.base === 'B0') && a.base_method !== b.base_method) out.push('base_method');
-    if (a.expand !== b.expand) out.push('expand');
-    if (Number(a.event_level) !== Number(b.event_level)) out.push('event_level');
-    if (!!a.order_rule !== !!b.order_rule) out.push('order_rule');
-    return out;
+    if (!a || !b) return [];
+    return CFG.ids.filter(function (id) { return !eqv(a[id], b[id]); });
   }
-  function payload() {
-    var p = {};
-    CFG.ids.forEach(function (id) { p[id] = eff(S, id); });
-    p.t_melt_same = !!S.t_melt_same; p.base = S.base; p.base_method = S.base_method; p.expand = S.expand; p.event_level = Number(S.event_level); p.order_rule = !!S.order_rule;
-    return p;
-  }
-  function matchSet() {
-    var hit = null;
-    Object.keys(CFG.snow_sets).forEach(function (k) {
-      var s = CFG.snow_sets[k];
-      if (eqv(S.mf, s.mf) && eqv(S.t_thresh, s.t_thresh) && eqv(eff(S, 't_melt'), s.t_melt)) hit = hit || k;
-    });
-    return hit;
-  }
+  function payload() { var p = {}; CFG.ids.forEach(function (id) { p[id] = S[id]; }); return p; }
 
   /* --- отрисовка состояния --- */
   function render() {
     var D = CFG.defaults, dirty = changedKeys(S, APPLIED);
     CFG.ids.forEach(function (id) {
-      var row = qs('.vw-param[data-id="' + id + '"]'), sl = qs('#sl-' + id), v = eff(S, id);
+      var row = qs('.vw-param[data-id="' + id + '"]'), sl = qs('#sl-' + id), v = S[id];
       if (!row || !sl) return;
       if (document.activeElement !== sl || Number(sl.value) !== Number(v)) sl.value = v;
       setVal(qs('#val-' + id), id, valueText(id, v));
-      // параметры фильтра: строка видна, если параметр действует при выбранном фильтре; при B2c — видна, но недоступна
-      var isFilter = !!CFG.filter_use[id];
-      if (isFilter) row.hidden = !active({ base: 'B0', base_method: S.base_method }, id);
-      var dis = (id === 't_melt' && S.t_melt_same) || (id === 'lag_k' && Number(S.lag_days) > 0) || (isFilter && S.base === 'B2c');
-      sl.disabled = dis; row.classList.toggle('is-disabled', dis);
       row.classList.toggle('is-dirty', dirty.indexOf(id) >= 0);
-      var r1 = qs('.vw-reset1', row);
-      var isDef = eqv(eff(S, id), eff(D, id)) && (id !== 't_melt' || !!S.t_melt_same === !!D.t_melt_same);
-      if (r1) r1.hidden = isDef;
+      qs('.vw-reset1', row).hidden = eqv(S[id], D[id]);
     });
-    var cb = qs('#cb-t_melt_same'); if (cb) cb.checked = !!S.t_melt_same;
-    var ms = matchSet();
-    qsa('.vw-set-btn').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.set === ms ? 'true' : 'false'); });
-    qs('#vw-own').hidden = !!ms;
-    qsa('.vw-base-btn').forEach(function (b) { b.setAttribute('aria-checked', b.dataset.base === S.base ? 'true' : 'false'); });
-    qs('#vw-filter-off').hidden = S.base !== 'B2c';
-    qs('.vw-baserow .vw-reset1').hidden = S.base === D.base;
-    var msel = qs('#sel-base_method'), mrow = qs('.vw-methodrow[data-id="base_method"]');
-    if (msel.value !== S.base_method) msel.value = S.base_method;
-    msel.disabled = S.base === 'B2c';
-    mrow.classList.toggle('is-disabled', S.base === 'B2c');
-    mrow.classList.toggle('is-dirty', dirty.indexOf('base_method') >= 0);
-    qs('#code-base_method').textContent = S.base_method;
-    qs('.vw-reset1', mrow).hidden = S.base_method === D.base_method;
-    var esel = qs('#sel-expand'), erow = qs('.vw-methodrow[data-id="expand"]');
-    if (esel.value !== S.expand) esel.value = S.expand;
-    erow.classList.toggle('is-dirty', dirty.indexOf('expand') >= 0);
-    qs('#code-expand').textContent = S.expand;
-    qs('.vw-reset1', erow).hidden = S.expand === D.expand;
-    var lsel = qs('#sel-event_level'), lrow = qs('.vw-methodrow[data-id="event_level"]');
-    if (Number(lsel.value) !== Number(S.event_level)) lsel.value = String(S.event_level);
-    lrow.classList.toggle('is-dirty', dirty.indexOf('event_level') >= 0);
-    qs('#code-event_level').textContent = S.event_level;
-    qs('.vw-reset1', lrow).hidden = Number(S.event_level) === Number(D.event_level);
-    var or = qs('#cb-order_rule'); or.checked = !!S.order_rule;
-    var orRow = or.closest('.vw-checkrow');
-    orRow.classList.toggle('is-dirty', dirty.indexOf('order_rule') >= 0);
-    qs('.vw-reset1', orRow).hidden = !!S.order_rule === !!D.order_rule;
-    qs('.vw-baserow').classList.toggle('is-dirty', dirty.indexOf('base') >= 0);
     // кнопка и строка состояния
     var btn = qs('#vw-recalc'), st = qs('#vw-status'), txt = qs('#vw-status-text');
     var isDirty = dirty.length > 0 && !!APPLIED;
@@ -213,24 +142,10 @@
       });
       sl.addEventListener('pointerup', function () { setTimeout(function () { sl.blur(); }, 0); });
     });
-    qs('#cb-t_melt_same').addEventListener('change', function (e) {
-      S.t_melt_same = e.target.checked; if (!S.t_melt_same) S.t_melt = S.t_thresh; changed();
-    });
-    qs('#cb-order_rule').addEventListener('change', function (e) { S.order_rule = e.target.checked; changed(); });
-    qsa('.vw-set-btn').forEach(function (b) {
-      b.addEventListener('click', function () {
-        var s = CFG.snow_sets[b.dataset.set];
-        S.mf = s.mf; S.t_thresh = s.t_thresh; S.t_melt = s.t_melt; S.t_melt_same = !!s.t_melt_same; changed();
-      });
-    });
-    qsa('.vw-base-btn').forEach(function (b) { b.addEventListener('click', function () { S.base = b.dataset.base; changed(); }); });
-    qs('#sel-base_method').addEventListener('change', function (e) { S.base_method = e.target.value; changed(); });
-    qs('#sel-expand').addEventListener('change', function (e) { S.expand = e.target.value; changed(); });
-    qs('#sel-event_level').addEventListener('change', function (e) { S.event_level = Number(e.target.value); changed(); });
     qsa('.vw-reset1').forEach(function (b) {
       b.addEventListener('click', function () {
         var id = b.dataset.reset, D = CFG.defaults;
-        S[id] = D[id]; if (id === 't_melt') S.t_melt_same = D.t_melt_same;
+        S[id] = D[id];
         hideTip(); changed();
       });
     });

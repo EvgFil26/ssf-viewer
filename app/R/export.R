@@ -83,15 +83,13 @@ vw_export_years <- function(r, mode, from, to) {
 # Параметры расчёта на экране и сведения о выгрузке
 vw_export_params <- function(r, river, river_name, mode, from, to) {
   p <- r$resolved %||% r$params
-  keys <- c(VW_PARAM_KEYS, "base", "base_method", "expand", "event_level", "order_rule")
-  nm <- vapply(keys, function(k) if (!is.null(VW_SLIDERS[[k]])) VW_SLIDERS[[k]]$name else
-    switch(k, base = "базис", base_method = VW_UI$base_method, expand = VW_UI$expand, event_level = VW_UI$event_level, order_rule = VW_UI$order_rule, k), "")
-  val <- vapply(keys, function(k) { v <- p[[k]]; if (is.null(v)) "" else if (is.logical(v)) (if (isTRUE(v)) "on" else "off")
-                                   else format(v, digits = 15) }, "")
-  info <- data.frame(parameter = c("river", "river_name", "period_from", "period_to", "year_window", "exported"),
-                     value = c(river, river_name, format(from), format(to), mode, format(Sys.time(), "%Y-%m-%d %H:%M")),
+  keys <- VW_PARAM_KEYS
+  nm <- vapply(keys, function(k) { x <- VW_SLIDERS[[k]]; if (nzchar(x$unit) && is.null(x$mult)) paste0(x$name, ", ", x$unit) else if (!is.null(x$mult)) paste0(x$name, ", доля среднего расхода года") else x$name }, "")
+  val <- vapply(keys, function(k) format(p[[k]], digits = 15), "")
+  info <- data.frame(parameter = c("river", "river_name", "period_from", "period_to", "year_window", "exported", "model_version"),
+                     value = c(river, river_name, format(from), format(to), mode, format(Sys.time(), "%Y-%m-%d %H:%M"), p$.rules),
                      name_ru = c("ряд (идентификатор)", "ряд", "начало периода", "конец периода",
-                                 "окно года (cal — календарный, hyd — гидрологический, wm — водохозяйственный)", "дата выгрузки"),
+                                 "окно года (cal — календарный, hyd — гидрологический, wm — водохозяйственный)", "дата выгрузки", "версия модели (остальные параметры — константы этой версии)"),
                      stringsAsFactors = FALSE)
   rbind(info, data.frame(parameter = keys, value = val, name_ru = nm, stringsAsFactors = FALSE))
 }

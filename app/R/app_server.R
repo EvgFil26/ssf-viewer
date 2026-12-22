@@ -15,7 +15,6 @@ vw_context <- function(app_dir = vw_app_dir(), ann_file = NULL) {
   if (!is.null(ann_file)) pa$ann <- ann_file
   ctx <- new.env(parent = emptyenv())
   ctx$paths <- pa; ctx$P <- vw_load_proto(pa$proto); ctx$rivers <- new.env(parent = emptyenv())
-  ctx$sets <- vw_snow_sets(ctx$P)
   ctx$webr <- identical(R.version$os, "emscripten")   # публичная версия в браузере (shinylive)
   # загрузка своих рядов: предел размера файла как в upload.R (по умолчанию shiny принимает до 5 МБ)
   if (is.null(getOption("shiny.maxRequestSize"))) options(shiny.maxRequestSize = VW_UP_MAX_MB * 1024^2)
@@ -96,7 +95,8 @@ vw_hover_text <- function(r, date) {
              vapply(cs, function(k) sprintf("%s %s", VW_COMP_NAME[[k]], vw_fmt_q(d[[k]])), ""))
   ev <- vw_event_at(r, date)
   wv <- r$waves; if (!is.null(wv)) wv <- wv[wv$start <= date & wv$end >= date, ]
-  et <- if (is.null(ev) && !is.null(wv) && nrow(wv))
+  own <- if (is.null(ev) && !is.null(wv) && nrow(wv) && !is.na(wv$tid[1])) r$events[match(wv$tid[1], r$events$tid), ] else NULL
+  et <- if (!is.null(own) && !is.na(own$tid)) paste(VW_UI$wave_joined, vw_event_text(own)) else if (is.null(ev) && !is.null(wv) && nrow(wv))
     sprintf("%s %s–%s, %s; %s %.0f мм, %s %.0f мм", VW_UI$wave, vw_ddmm(wv$start[1]), vw_ddmm(wv$end[1]), VW_COMP_NAME[[wv$col[1]]],
             VW_UI$ev_melt, wv$melt_rise[1], VW_UI$ev_rain, wv$rain_rise[1]) else if (is.null(ev)) VW_UI$no_event else
     vw_event_text(ev)
@@ -222,7 +222,7 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       if (!nzchar(sb) && !nzchar(trimws(cm))) { send("vw-ann-error", list(text = VW_MSG$ann_need_choice)); return() }
       if (!nzchar(sb)) sb <- "other"
       row <- tryCatch({
-        rr <- vw_annotation_row(cur(), river(), yr(), s[1], s[2], sb, cm, sets = ctx$sets)
+        rr <- vw_annotation_row(cur(), river(), yr(), s[1], s[2], sb, cm)
         vw_append_ann(rr, ann_file)
       }, error = function(e) e)
       if (inherits(row, "error")) { send("vw-ann-error", list(text = sprintf(VW_MSG$ann_locked, ann_file))); return() }

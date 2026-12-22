@@ -17,25 +17,16 @@ VW_GEN_LETTER <- c("Snowmelt Flood" = "П", "Rainfall Flood" = "Д", "Winter Tha
 VW_COMP_LETTER <- c(Qspri = "П", Qrain = "Д", Qthaw = "О")
 VW_RIVERS  <- c("protva", "khoper", "unzha", "chegl", "sukhona", "norway")   # Норвегия последней
 VW_SHOULD  <- c("spring", "rain", "thaw", "base", "boundary_earlier", "boundary_later", "other")
-# Столбцы v9 (lag_k, lag_min, base_method, filter_k, filter_c, filter_aq) добавлены после spring_first_day; в старом
-# файле их нет — при чтении они пустые (NA), а «выставить параметры пометки» берёт для них умолчание.
-# В пометках до v10 были ещё rain_sum_p и share_Qunattr, до v11 — noise_k и lag_min: при чтении они пропускаются, а перед
-# первой записью в такой файл рядом остаётся его копия (<имя>_до_v11.csv).
-# Столбец expand (границы событий) — после base_method; в старом файле его нет — пустой, при «выставить» — умолчание.
-VW_ANN_COLS <- c("id", "created", "river", "year", "date_from", "date_to", "snow_set", "mf", "t_thresh", "t_melt",
-                 "base", "order_rule", "sig_levels", "wave_h", "filter_a", "noinput_frac",
-                 "spring_first_day", "lag_k", "lag_days", "base_method", "expand", "event_level", "filter_k", "filter_c", "filter_aq",
+# В пометке — четыре параметра панели. До v12 параметров было больше (набор снега, лаг, фильтр базиса и др.): при чтении
+# лишние столбцы пропускаются, а перед первой записью в такой файл рядом остаётся его копия (<имя>_до_v12.csv).
+VW_ANN_COLS <- c("id", "created", "river", "year", "date_from", "date_to", "mf", "t_thresh", "wave_h", "filter_a",
                  "lag_median", "is_now", "share_Qbase", "share_Qspri", "share_Qrain", "share_Qthaw",
                  "ref_share_Qbase", "ref_share_Qspri", "ref_share_Qrain", "ref_share_Qthaw",
                  "events_now", "should_be", "comment")
-VW_ANN_NUM <- c("id", "year", "mf", "t_thresh", "t_melt", "sig_levels", "wave_h", "filter_a", "noinput_frac",
-                "spring_first_day", "lag_k", "lag_days", "event_level", "filter_k", "filter_c", "filter_aq", "lag_median",
-                grep("share_", VW_ANN_COLS, value = TRUE))
+VW_ANN_NUM <- c("id", "year", "mf", "t_thresh", "wave_h", "filter_a", "lag_median", grep("share_", VW_ANN_COLS, value = TRUE))
 # Параметры расчёта, которые задаёт интерфейс (ключ кеша, сравнение пометки с расчётом)
-VW_PARAM_KEYS <- c("mf", "t_thresh", "t_melt", "sig_levels", "wave_h", "filter_a", "noinput_frac",
-                   "spring_first_day", "lag_k", "lag_days", "filter_k", "filter_c", "filter_aq")
-# Константы и параметры, от которых зависит дерево Уиткина (ключ кеша дерева вместе с Q). expand — раздвижение
-# границ пиков нижнего σ: при разных expand у узлов разные xmin / xmax, поэтому он обязан входить в ключ.
+VW_PARAM_KEYS <- c("mf", "t_thresh", "wave_h", "filter_a")
+# Константы, от которых зависит дерево Уиткина (ключ кеша дерева вместе с Q)
 VW_TREE_CONST <- c("SIGMA_MIN", "SIGMA_MAX", "NUM_SIGMAS", "GAP_MAX", "SEG_MIN", "LXX_EPS_REL", "LXX_EPS_ABS",
                    ".fix_lxx", ".fix_match", "expand")
 
@@ -126,7 +117,7 @@ vw_load_proto <- function(file, tree_cache = TRUE) {
   if (tree_cache) vw_install_tree_cache(env)
   env
 }
-# Подмена P$ssf_tree обёрткой с кешем. Дерево зависит только от Q и VW_TREE_CONST (константы и expand), поэтому
+# Подмена P$ssf_tree обёрткой с кешем. Дерево зависит только от Q и VW_TREE_CONST, поэтому
 # ssf_separate (его окружение — P) получает тот же объект, что посчитал бы сам. Совпадение со всеми
 # атрибутами проверяет test_viewer.R (identical() с расчётом без кеша).
 vw_install_tree_cache <- function(P, max_n = 12) {
@@ -177,65 +168,27 @@ vw_read_river <- function(river, rivers_dir) {
 }
 
 # --- Параметры ------------------------------------------------------------------------------------
-# ui — значения ползунков с клиента: все VW_SLIDER_IDS (mf, t_thresh, t_melt, sig_levels, wave_h, noinput_frac,
-# spring_first_day, lag_k, lag_days, filter_a, filter_k, filter_c, filter_aq), t_melt_same,
-# base ("B0"/"B2c"), base_method (VW_BASE_METHODS), expand (VW_EXPAND_MODES), event_level (VW_EVENT_LEVELS), order_rule. Отсутствующие — умолчание.
+# ui — значения ползунков с клиента (VW_SLIDER_IDS); отсутствующие — умолчание. Остальное — константы прототипа.
 vw_num1 <- function(x) { x <- suppressWarnings(as.numeric(unlist(x))); if (length(x) != 1) NA_real_ else x }
 vw_make_params <- function(P, ui = list()) {
   d <- vw_defaults(P)
   ui <- ui[!vapply(ui, is.null, TRUE)]
   g <- function(k) if (is.null(ui[[k]])) d[[k]] else ui[[k]]
-  base <- as.character(g("base")); if (!base %in% c("B0", "B2c")) stop(sprintf("базис должен быть B0 или B2c, а не «%s»", base))
-  bm <- as.character(g("base_method"))
-  if (length(bm) != 1 || !bm %in% names(VW_BASE_METHODS))
-    stop(sprintf("фильтр базиса должен быть одним из: %s", paste(names(VW_BASE_METHODS), collapse = ", ")))
-  ex <- as.character(g("expand"))
-  if (length(ex) != 1 || !ex %in% names(VW_EXPAND_MODES))
-    stop(sprintf("границы событий (expand) должны быть одним из: %s", paste(names(VW_EXPAND_MODES), collapse = ", ")))
-  lv <- vw_num1(g("event_level"))
-  if (is.na(lv) || !as.character(lv) %in% names(VW_EVENT_LEVELS))
-    stop(sprintf("уровень событий (event_level) должен быть одним из: %s", paste(names(VW_EVENT_LEVELS), collapse = ", ")))
-  args <- list(snow_set = 2L, base = base, base_method = bm, expand = ex, event_level = lv, order_rule = isTRUE(as.logical(g("order_rule"))))
-  for (k in VW_SLIDER_IDS) {
-    if (k == "t_melt") next
-    v <- vw_num1(g(k))
-    if (is.na(v)) stop(sprintf("параметр «%s» не задан числом", VW_SLIDERS[[k]]$name))
-    args[[k]] <- v
-  }
-  if (!isTRUE(as.logical(g("t_melt_same")))) {
-    v <- vw_num1(g("t_melt"))
-    if (is.na(v)) stop(sprintf("параметр «%s» не задан числом", VW_SLIDERS$t_melt$name))
-    args$t_melt <- v
-  }
+  args <- lapply(stats::setNames(VW_SLIDER_IDS, VW_SLIDER_IDS), function(k) {
+    v <- vw_num1(g(k)); if (is.na(v)) stop(sprintf("параметр «%s» не задан числом", VW_SLIDERS[[k]]$name)); v })
   do.call(P$ssf_params, args)
 }
 # Обратно: параметры прототипа -> значения ползунков (для клиента)
-vw_ui_values <- function(p) {
-  out <- stats::setNames(lapply(VW_SLIDER_IDS, function(k) p[[k]]), VW_SLIDER_IDS)
-  c(out, list(t_melt_same = !is.null(p$.t_melt_auto) && !is.na(p$.t_melt_auto), base = p$base,
-              base_method = p$base_method, expand = p$expand %||% "qmin", event_level = p$event_level %||% 0, order_rule = isTRUE(p$order_rule)))
-}
-# Набор снега, если (mf, t_thresh, t_melt) совпали с одним из наборов, иначе "manual"
-vw_snow_set_of <- function(p, sets) {
-  for (k in names(sets)) {
-    s <- sets[[k]]
-    if (isTRUE(all.equal(c(p$mf, p$t_thresh, p$t_melt), c(s$mf, s$t_thresh, s$t_melt)))) return(k)
-  }
-  "manual"
-}
-# Ключ кеша: река + все параметры, которые задаёт интерфейс (VW_PARAM_KEYS, base, base_method, expand, event_level, order_rule).
-# Параметры фильтра, не действующие при выбранном фильтре, в ключ тоже входят (лишний пересчёт, но не ошибка).
-vw_key <- function(river, p) {
-  vis <- c(VW_PARAM_KEYS, "base", "base_method", "expand", "event_level", "order_rule")
-  paste(river, paste(vapply(vis, function(k) format(p[[k]], digits = 15), ""), collapse = "|"), sep = "#")
-}
+vw_ui_values <- function(p) stats::setNames(lapply(VW_SLIDER_IDS, function(k) p[[k]]), VW_SLIDER_IDS)
+# Ключ кеша: река + все параметры, которые задаёт интерфейс
+vw_key <- function(river, p) paste(river, paste(vapply(VW_PARAM_KEYS, function(k) format(p[[k]], digits = 15), ""), collapse = "|"), sep = "#")
 
 # --- Расчёт всей реки (с кешем готовых результатов) -----------------------------------------------------
 # Пересчёт всегда идёт по ВСЕМУ ряду реки (ssf_separate), окна нет: ускорение только за счёт кеша дерева Уиткина
-# (дерево зависит лишь от Q и VW_TREE_CONST; из параметров интерфейса — только от expand) и кеша готовых результатов.
+# (от параметров панели оно не зависит) и кеша готовых результатов.
 # Дерево и события (полоса событий, панель дерева) берутся из attr(res, "events") этого же расчёта.
 # Поэтому результат за любой год совпадает с полным ssf_separate() при любых параметрах — это проверяет
-# test_viewer.R (раздел 2) для каждого параметра v9 и каждого фильтра.
+# test_viewer.R (раздел 2) для каждого параметра.
 vw_compute <- function(P, df, p) {
   res <- P$ssf_separate(df[c("Date", "Q", "Temp", "Prec")], p)
   pr <- attr(res, "params")
@@ -252,9 +205,7 @@ vw_compute <- function(P, df, p) {
   }
   ev <- attr(res, "events")
   snow <- attr(res, "snow")
-  hid <- if (is.null(ev)) NULL else attr(ev, "hidden")            # события глубже event_level — в полосе бледные
   list(daily = daily, events = if (is.null(ev)) NULL else as.data.frame(ev),
-       hidden = if (is.null(hid) || !nrow(hid)) NULL else as.data.frame(hid),
        waves = if (is.null(ev)) NULL else attr(ev, "waves"),     # мелкие волны вне событий (v11)
        has_ref = !all(is.na(daily[paste0("ref_", VW_REF4)])),
        tree = if (is.null(ev)) NULL else attr(ev, "tree"),
@@ -412,7 +363,7 @@ vw_event_at <- function(r, date) {
   if (is.null(ev) || !nrow(ev)) return(NULL)
   ev[which.min(as.numeric(ev$end - ev$start)), ]
 }
-# Строки полосы событий: глубина вложенности (0 — внешние); v11 — уровень вложенности самой модели (по нему работает event_level)
+# Строки полосы событий: глубина вложенности (0 — внешние); берётся из модели
 vw_event_depth <- function(ev) {
   n <- nrow(ev); if (!n) return(integer(0))
   if (!is.null(ev$level)) return(as.integer(ev$level) - 1L)
@@ -445,8 +396,8 @@ vw_empty_ann <- function() {
   for (k in VW_ANN_NUM) a[[k]] <- numeric(0)
   a
 }
-# Строка пометки: параметры ПОКАЗАННОГО расчёта r$params; snow_set — "1"/"2"/"3" при совпадении с набором
-vw_annotation_row <- function(r, river, year, from, to, should_be, comment = "", sets, id = 1,
+# Строка пометки: параметры ПОКАЗАННОГО расчёта r$params
+vw_annotation_row <- function(r, river, year, from, to, should_be, comment = "", id = 1,
                               created = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")) {
   sm <- vw_interval_summary(r, from, to)
   p <- r$resolved %||% r$params
@@ -454,14 +405,7 @@ vw_annotation_row <- function(r, river, year, from, to, should_be, comment = "",
   comment <- gsub("\r\n?", "\n", enc2utf8(as.character(if (is.null(comment)) "" else comment)))
   a <- data.frame(id = id, created = created, river = river, year = as.numeric(year),
                   date_from = format(sm$from), date_to = format(sm$to),
-                  snow_set = vw_snow_set_of(p, sets), mf = p$mf, t_thresh = p$t_thresh, t_melt = p$t_melt,
-                  base = p$base, order_rule = if (isTRUE(p$order_rule)) "on" else "off",
-                  sig_levels = p$sig_levels, wave_h = p$wave_h, filter_a = p$filter_a,
-                  noinput_frac = p$noinput_frac, spring_first_day = p$spring_first_day,
-                  lag_k = p$lag_k, lag_days = p$lag_days, base_method = p$base_method, expand = p$expand %||% "qmin",
-                  event_level = p$event_level %||% 0,
-                  filter_k = p$filter_k,
-                  filter_c = p$filter_c, filter_aq = p$filter_aq,
+                  mf = p$mf, t_thresh = p$t_thresh, wave_h = p$wave_h, filter_a = p$filter_a,
                   lag_median = as.numeric(r$lag_median), is_now = sm$is_now, stringsAsFactors = FALSE)
   for (k in VW_COMP) a[[paste0("share_", k)]] <- round(unname(sm$shares[k]), 6)
   for (k in VW_REF4) a[[paste0("ref_share_", k)]] <- round(unname(sm$ref[k]), 6)
@@ -487,8 +431,8 @@ vw_annotation_row <- function(r, river, year, from, to, should_be, comment = "",
 # Атомарная запись: временный файл в той же папке -> file.rename
 vw_write_ann_all <- function(a, file) {
   dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
-  old <- paste0(sub("\\.csv$", "", file), "_до_v11.csv")
-  if (file.exists(file) && !file.exists(old) && any(c("noise_k", "lag_min", "rain_sum_p") %in% vw_csv_header(file))) file.copy(file, old)
+  old <- paste0(sub("\\.csv$", "", file), "_до_v12.csv")
+  if (file.exists(file) && !file.exists(old) && length(setdiff(vw_csv_header(file), c(VW_ANN_COLS, "tau")))) file.copy(file, old)
   tmp <- tempfile("ann_", tmpdir = dirname(file), fileext = ".tmp")
   writeBin(charToRaw(enc2utf8(.vw_csv_text(a))), tmp)
   if (file.exists(file) && !file.remove(file)) { unlink(tmp); stop("не удалось заменить ", file) }
@@ -516,28 +460,15 @@ vw_delete_ann <- function(id, file) {
   a <- vw_read_ann(file)
   vw_write_ann_all(a[a$id != id, ], file)
 }
-# Пометка с умолчаниями вместо пустых значений (старый файл без столбцов lag_k, lag_days, wave_h, base_method, expand, event_level, filter_*)
+# Пометка с умолчаниями вместо пустых значений (файл старого формата)
 vw_ann_filled <- function(a, defaults) {
   for (k in VW_SLIDER_IDS) if (is.null(a[[k]]) || is.na(a[[k]])) a[[k]] <- defaults[[k]]
-  if (is.null(a$base_method) || is.na(a$base_method) || !a$base_method %in% names(VW_BASE_METHODS)) a$base_method <- defaults$base_method
-  if (is.null(a$expand) || is.na(a$expand) || !a$expand %in% names(VW_EXPAND_MODES)) a$expand <- defaults$expand
-  if (is.null(a$event_level) || is.na(a$event_level)) a$event_level <- defaults$event_level
   a
 }
 # Значения ползунков из пометки (для «выставить параметры пометки»); пустые — умолчание
-vw_ui_from_ann <- function(a, defaults) {
-  v <- defaults; a <- vw_ann_filled(a, defaults)
-  for (k in VW_SLIDER_IDS) v[[k]] <- a[[k]]
-  v$t_melt_same <- isTRUE(all.equal(a$t_melt, a$t_thresh))
-  if (a$base %in% c("B0", "B2c")) v$base <- a$base
-  v$base_method <- a$base_method
-  v$expand <- a$expand; v$event_level <- a$event_level
-  v$order_rule <- !identical(a$order_rule, "off")
-  v
-}
+vw_ui_from_ann <- function(a, defaults) { a <- vw_ann_filled(a, defaults); stats::setNames(lapply(VW_SLIDER_IDS, function(k) a[[k]]), VW_SLIDER_IDS) }
 # Совпадают ли параметры пометки с показанным расчётом (пустые значения старой пометки — как умолчание)
 vw_ann_same_params <- function(a, p, defaults) {
   a <- vw_ann_filled(a, defaults)
-  isTRUE(all.equal(unname(unlist(a[VW_PARAM_KEYS])), unname(unlist(p[VW_PARAM_KEYS])))) && identical(a$base, p$base) &&
-    identical(a$base_method, p$base_method) && identical(a$expand, p$expand %||% "qmin") && isTRUE(all.equal(a$event_level, p$event_level %||% 0)) && identical(a$order_rule, if (isTRUE(p$order_rule)) "on" else "off")
+  isTRUE(all.equal(unname(unlist(a[VW_PARAM_KEYS])), unname(unlist(p[VW_PARAM_KEYS]))))
 }

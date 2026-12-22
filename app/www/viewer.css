@@ -136,10 +136,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .vw-param-head { display: flex; align-items: center; gap: 3px; min-height: 22px; }
 .vw-param-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vw-param-val { font-weight: 700; white-space: nowrap; }
+.vw-param-note { color: var(--ink2); font-size: 14px; line-height: 1.3; margin: 0 0 10px 0; }
 .vw-unit { font-weight: 400; color: var(--ink2); font-size: 13px; }
 .vw-help:focus-visible { outline: none; }
-.vw-param.is-disabled .vw-param-val, .vw-param.is-disabled .vw-param-name { color: var(--ink2); font-weight: 400; }
-.vw-inline-check { display: inline-flex; align-items: center; gap: 3px; color: var(--ink2); margin-right: 4px; font-size: 13px; white-space: nowrap; }
 .vw-q, .vw-reset1 {
   flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
   color: var(--ink2); font-size: 13px; line-height: 18px; padding: 0; cursor: pointer; text-align: center;
@@ -162,26 +161,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .vw-slider:disabled::-webkit-slider-thumb { background: var(--ink2); box-shadow: 0 0 0 1px var(--ink2); }
 .vw-slider:focus-visible { outline-offset: 0; }
 
-.vw-snowset, .vw-baserow, .vw-checkrow { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-top: 4px; }
-.vw-snowset .vw-param-name { flex: 0 0 auto; }
-.vw-own { color: var(--ink2); font-size: 13px; white-space: nowrap; order: 5; flex-basis: 100%; text-align: right; margin-top: -4px; }
-.vw-snowset { flex-wrap: wrap; }
-.vw-snowset .vw-seg { margin-left: auto; }
-.vw-baserow .vw-seg { flex: 0 0 auto; }
-.vw-baserow .vw-q { margin-left: auto; }
-/* выбор фильтра базиса: строка «фильтр [название ▾] техническое имя ? ↺» */
-.vw-methodrow { position: relative; display: flex; align-items: center; gap: 6px; min-height: 30px; margin-top: 2px; }
-.vw-methodrow .vw-param-name { flex: 0 0 auto; }
-.vw-method-select { flex: 1 1 auto; min-width: 0; height: 26px; border: 1px solid var(--line); border-radius: 3px;
+.vw-checkrow { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-top: 4px; }
   background: var(--surface); padding: 0 4px; cursor: pointer; }
-.vw-method-select:disabled { color: var(--ink2); cursor: default; }
-.vw-methodrow .vw-code { margin-left: 0; white-space: nowrap; }
-.vw-methodrow::before { content: ""; position: absolute; left: -14px; top: 4px; bottom: 4px; width: 3px; background: transparent; }
-.vw-methodrow.is-dirty::before { background: var(--ink); }
-.vw-methodrow.is-dirty .vw-param-name { font-weight: 700; }
-.vw-methodrow.is-disabled .vw-param-name { color: var(--ink2); }
 .vw-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; flex: 1; }
-.vw-check input, .vw-inline-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ink); }
+.vw-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ink); }
 .vw-checkrow.is-dirty .vw-check { font-weight: 700; }
 .vw-note { color: var(--ink2); font-size: 13px; margin: 2px 0; }
 .vw-win-note { margin-left: 32px; }

@@ -2,17 +2,14 @@
 # app_ui.R — разметка просмотрщика v2. Сетка на весь экран: слева верхняя строка + прокручиваемая колонка
 # (таблица долей, гидрограф, строка под графиком, дополнительные панели), справа 340 px — вкладки
 # «параметры» и «пометки». Состояние ползунков живёт на клиенте (www/viewer.js); начальные значения,
-# наборы снега, шкалы и подсказки передаются JSON-ом (script#vw-config).
+# шкалы и подсказки передаются JSON-ом (script#vw-config).
 # =====================================================================
 
 vw_config_json <- function(P, rivers = VW_RIVERS) {
   jsonlite::toJSON(list(
-    defaults = vw_defaults(P), snow_sets = vw_snow_sets(P), sliders = VW_SLIDERS, ids = VW_SLIDER_IDS,
-    tips = VW_TIPS, msg = VW_MSG, up_max_mb = VW_UP_MAX_MB, ui = VW_UI[c("own", "ms", "cached", "lag_auto")], month_gen = VW_MONTH_GEN,
-    names = c(lapply(VW_SLIDERS, `[[`, "name"), list(base = "базис", base_method = VW_UI$base_method,
-                                                     expand = VW_UI$expand, event_level = VW_UI$event_level, order_rule = VW_UI$order_rule)),
-    no_unit = VW_VALUE_NO_UNIT, trim0 = c("mf", "t_thresh", "t_melt", "lag_k"),
-    filter_use = VW_FILTER_USE, methods = as.list(VW_BASE_METHODS),
+    defaults = vw_defaults(P), sliders = VW_SLIDERS, ids = VW_SLIDER_IDS,
+    tips = VW_TIPS, msg = VW_MSG, up_max_mb = VW_UP_MAX_MB, ui = VW_UI[c("ms", "cached")],
+    names = lapply(VW_SLIDERS, `[[`, "name"), trim0 = VW_TRIM0,
     groups = VW_GROUPS, rivers = as.list(rivers)), auto_unbox = TRUE, digits = NA, null = "null")
 }
 
@@ -26,78 +23,31 @@ vw_reset1 <- function(id, label) {
                      title = NULL, `aria-label` = paste0(VW_UI$reset1, ": ", label), `data-tip` = VW_UI$reset1, "↺")
 }
 
-# hide — строка скрыта до первой отрисовки клиентом (параметр фильтра, не действующий при умолчаниях)
-vw_slider_row <- function(id, def, extra = NULL, hide = !vw_param_active(id, "B0", "lynehollick")) {
+# Строка параметра: название, значение, «?» (справка), «↺»; ползунок; пояснение обычными словами — видно всегда
+vw_slider_row <- function(id, def) {
   s <- VW_SLIDERS[[id]]
   pct <- function(v) sprintf("%.2f%%", 100 * (v - s$min) / (s$max - s$min))
-  shiny::div(class = "vw-param", `data-id` = id, hidden = if (isTRUE(hide)) NA,
+  shiny::div(class = "vw-param", `data-id` = id,
     shiny::div(class = "vw-param-head",
       shiny::tags$label(class = "vw-param-name", `for` = paste0("sl-", id), s$name),
-      extra,
       shiny::tags$span(class = "vw-param-val", id = paste0("val-", id), vw_value_text(id, def)),
-      vw_q(s$tip, id, s$name), vw_reset1(id, s$name)),
+      vw_q(VW_TIPS$help, id, s$name), vw_reset1(id, s$name)),
     shiny::div(class = "vw-range",
       shiny::div(class = "vw-range-track", `aria-hidden` = "true",
-        if (!is.null(s$f3))   # у filter_k, filter_c, filter_aq проверенного участка нет — только засечка умолчания
-          shiny::div(class = "vw-range-f3", style = sprintf("left:%s;width:%s", pct(s$f3[1]),
-                                                           sprintf("%.2f%%", 100 * diff(s$f3) / (s$max - s$min)))),
+        shiny::div(class = "vw-range-f3", style = sprintf("left:%s;width:%s", pct(s$f3[1]), sprintf("%.2f%%", 100 * diff(s$f3) / (s$max - s$min)))),
         shiny::div(class = "vw-range-def", style = sprintf("left:%s", pct(def)))),
       shiny::tags$input(type = "range", id = paste0("sl-", id), class = "vw-slider", `data-id` = id,
                         min = s$min, max = s$max, step = s$step, value = def,
-                        `aria-describedby` = paste0("val-", id))))
-}
-# Строка выбора «название [вариант ▾] техническое имя ? ↺» (фильтр базиса, границы событий)
-vw_select_row <- function(id, choices, def, short, label, tip) {
-  shiny::div(class = "vw-methodrow", `data-id` = id,
-    shiny::tags$label(class = "vw-param-name", `for` = paste0("sel-", id), short),
-    shiny::tags$select(id = paste0("sel-", id), class = "vw-method-select",
-      lapply(names(choices), function(m) shiny::tags$option(value = m, selected = if (m == def) NA, choices[[m]]))),
-    shiny::tags$span(class = "vw-code", id = paste0("code-", id), def),
-    vw_q(tip, id, label), vw_reset1(id, label))
+                        `aria-describedby` = paste0("val-", id, " note-", id))),
+    shiny::div(class = "vw-param-note", id = paste0("note-", id), s$note))
 }
 vw_group <- function(key) shiny::div(class = "vw-group", shiny::span(VW_GROUPS[[key]]))
 
 vw_params_tab <- function(P) {
-  d <- vw_defaults(P); sets <- names(vw_snow_sets(P))
-  t_melt_same <- shiny::tags$label(class = "vw-inline-check",
-    shiny::tags$input(type = "checkbox", id = "cb-t_melt_same", checked = NA), VW_UI$t_melt_same)
+  d <- vw_defaults(P); g <- vapply(VW_SLIDERS, `[[`, "", "group")
   shiny::tagList(
     shiny::div(class = "vw-params-scroll",
-      vw_group("snow"),
-      shiny::div(class = "vw-snowset",
-        shiny::span(class = "vw-param-name", VW_UI$snow_set),
-        shiny::div(class = "vw-seg", role = "group", `aria-label` = VW_UI$snow_set,
-          lapply(sets, function(k) shiny::tags$button(type = "button", class = "vw-seg-btn vw-set-btn", `data-set` = k,
-                                                      `aria-pressed` = if (k == "2") "true" else "false", k))),
-        shiny::span(class = "vw-own", id = "vw-own", hidden = NA, VW_UI$own),
-        vw_q(VW_TIPS$snow_set, "params", VW_UI$snow_set)),
-      vw_slider_row("mf", d$mf), vw_slider_row("t_thresh", d$t_thresh),
-      vw_slider_row("t_melt", d$t_melt, extra = t_melt_same),
-      vw_group("events"),
-      vw_slider_row("sig_levels", d$sig_levels), vw_slider_row("wave_h", d$wave_h),
-      vw_select_row("event_level", VW_EVENT_LEVELS, d$event_level, VW_UI$event_level_short, VW_UI$event_level, VW_TIPS$event_level),
-      vw_select_row("expand", VW_EXPAND_MODES, d$expand, VW_UI$expand_short, VW_UI$expand, VW_TIPS$expand),
-      vw_group("genesis"),
-      vw_slider_row("noinput_frac", d$noinput_frac),
-      vw_slider_row("spring_first_day", d$spring_first_day),
-      vw_slider_row("lag_k", d$lag_k), vw_slider_row("lag_days", d$lag_days),
-      vw_group("base"),
-      shiny::div(class = "vw-baserow",
-        shiny::div(class = "vw-seg", role = "radiogroup", `aria-label` = "базис",
-          shiny::tags$button(type = "button", class = "vw-seg-btn vw-base-btn", role = "radio", `data-base` = "B0",
-                             `aria-checked` = "true", VW_UI$base_B0),
-          shiny::tags$button(type = "button", class = "vw-seg-btn vw-base-btn", role = "radio", `data-base` = "B2c",
-                             `aria-checked` = "false", VW_UI$base_B2c)),
-        vw_q(VW_TIPS$base, "base", "базис"), vw_reset1("base", "базис")),
-      vw_select_row("base_method", VW_BASE_METHODS, d$base_method, VW_UI$base_method_short, VW_UI$base_method,
-                    VW_TIPS$base_method),
-      vw_slider_row("filter_a", d$filter_a), vw_slider_row("filter_k", d$filter_k),
-      vw_slider_row("filter_c", d$filter_c), vw_slider_row("filter_aq", d$filter_aq),
-      shiny::div(class = "vw-note", id = "vw-filter-off", hidden = NA, VW_MSG$filter_off),
-      shiny::div(class = "vw-checkrow",
-        shiny::tags$label(class = "vw-check", shiny::tags$input(type = "checkbox", id = "cb-order_rule", checked = NA),
-                          VW_UI$order_rule),
-        vw_q(VW_TIPS$order_rule, "order", VW_UI$order_rule), vw_reset1("order_rule", VW_UI$order_rule))),
+      lapply(names(VW_GROUPS), function(k) list(vw_group(k), lapply(names(g)[g == k], function(id) vw_slider_row(id, d[[id]]))))),
     shiny::div(class = "vw-recalc",
       shiny::div(class = "vw-status", id = "vw-status", `aria-live` = "polite",
                  shiny::span(id = "vw-status-text", VW_MSG$clean), shiny::span(class = "vw-ms", id = "vw-ms")),
