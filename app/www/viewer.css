@@ -9,7 +9,7 @@
   --ink: #16283A; --ink2: #5B6876; --line: #D3DAE0; --bg: #EEF1F3; --surface: #FFFFFF;
   --mark: #F2C200; --mark-bg: rgba(242, 194, 0, .25); --mark-txt: #6B5600; --err: #B3261E;
   --right: 340px; --gap: 8px;
-  --c-base: #C9B79C; --c-spri: #4C8BC9; --c-rain: #3BA272; --c-thaw: #E8873A; --c-unattr: #7D5BA6;
+  --c-base: #C9B79C; --c-spri: #4C8BC9; --c-rain: #3BA272; --c-thaw: #E8873A;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; overflow: hidden; }
@@ -184,6 +184,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .vw-check input, .vw-inline-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ink); }
 .vw-checkrow.is-dirty .vw-check { font-weight: 700; }
 .vw-note { color: var(--ink2); font-size: 13px; margin: 2px 0; }
+.vw-win-note { margin-left: 32px; }
 
 /* блок «Пересчитать» */
 .vw-recalc { flex: none; border-top: 1px solid var(--line); padding: 8px 16px 10px 16px; background: var(--surface); }

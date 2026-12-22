@@ -8,10 +8,10 @@
 vw_config_json <- function(P, rivers = VW_RIVERS) {
   jsonlite::toJSON(list(
     defaults = vw_defaults(P), snow_sets = vw_snow_sets(P), sliders = VW_SLIDERS, ids = VW_SLIDER_IDS,
-    tips = VW_TIPS, msg = VW_MSG, up_max_mb = VW_UP_MAX_MB, ui = VW_UI[c("own", "ms", "cached")], month_gen = VW_MONTH_GEN,
+    tips = VW_TIPS, msg = VW_MSG, up_max_mb = VW_UP_MAX_MB, ui = VW_UI[c("own", "ms", "cached", "lag_auto")], month_gen = VW_MONTH_GEN,
     names = c(lapply(VW_SLIDERS, `[[`, "name"), list(base = "базис", base_method = VW_UI$base_method,
-                                                     expand = VW_UI$expand, order_rule = VW_UI$order_rule)),
-    no_unit = VW_VALUE_NO_UNIT, trim0 = c("mf", "t_thresh", "t_melt", "rain_sum_p", "lag_k"),
+                                                     expand = VW_UI$expand, event_level = VW_UI$event_level, order_rule = VW_UI$order_rule)),
+    no_unit = VW_VALUE_NO_UNIT, trim0 = c("mf", "t_thresh", "t_melt", "lag_k"),
     filter_use = VW_FILTER_USE, methods = as.list(VW_BASE_METHODS),
     groups = VW_GROUPS, rivers = as.list(rivers)), auto_unbox = TRUE, digits = NA, null = "null")
 }
@@ -74,12 +74,13 @@ vw_params_tab <- function(P) {
       vw_slider_row("mf", d$mf), vw_slider_row("t_thresh", d$t_thresh),
       vw_slider_row("t_melt", d$t_melt, extra = t_melt_same),
       vw_group("events"),
-      vw_slider_row("sig_levels", d$sig_levels), vw_slider_row("noise_k", d$noise_k),
+      vw_slider_row("sig_levels", d$sig_levels), vw_slider_row("wave_h", d$wave_h),
+      vw_select_row("event_level", VW_EVENT_LEVELS, d$event_level, VW_UI$event_level_short, VW_UI$event_level, VW_TIPS$event_level),
       vw_select_row("expand", VW_EXPAND_MODES, d$expand, VW_UI$expand_short, VW_UI$expand, VW_TIPS$expand),
       vw_group("genesis"),
-      vw_slider_row("noinput_frac", d$noinput_frac), vw_slider_row("rain_sum_p", d$rain_sum_p),
+      vw_slider_row("noinput_frac", d$noinput_frac),
       vw_slider_row("spring_first_day", d$spring_first_day),
-      vw_slider_row("lag_k", d$lag_k), vw_slider_row("lag_min", d$lag_min),
+      vw_slider_row("lag_k", d$lag_k), vw_slider_row("lag_days", d$lag_days),
       vw_group("base"),
       shiny::div(class = "vw-baserow",
         shiny::div(class = "vw-seg", role = "radiogroup", `aria-label` = "базис",

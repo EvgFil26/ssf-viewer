@@ -165,7 +165,7 @@ vw_up_check <- function(df) {
   nq <- sum(!is.na(df$Q))
   if (nq < 365) warn <- c(warn, sprintf("расходов меньше года (%d сут); расчёт идёт по кускам ряда не короче 90 сут", nq))
   if (pct(df$Temp) > 0) warn <- c(warn, sprintf("пропуски температуры %.1f %% — заполняются интерполяцией", pct(df$Temp)))
-  if (all(is.na(df$Prec))) warn <- c(warn, "осадков нет — дождевые паводки не определяются, они уйдут в «смешанное или спад»")
+  if (all(is.na(df$Prec))) warn <- c(warn, "осадков нет — дождевым считается любой паводок без талой воды")
   else if (pct(df$Prec) > 0) warn <- c(warn, sprintf("пропуски осадков %.1f %% — считаются нулём", pct(df$Prec)))
   tmax <- max(abs(df$Temp), na.rm = TRUE)
   if (tmax > 60) warn <- c(warn, sprintf("температура по модулю до %.0f — проверьте, что она в °C", tmax))

@@ -24,6 +24,7 @@
     var s = CFG.sliders[id];
     if (v === null || v === undefined || isNaN(v)) return '—';
     if (id === 'spring_first_day') return doyText(v) + ' (день ' + Math.round(v) + ')';
+    if (id === 'lag_days' && Number(v) === 0) return CFG.ui.lag_auto;
     var num = Number(v).toFixed(s.digits);
     if ([].concat(CFG.trim0).indexOf(id) >= 0) num = num.replace(/0+$/, '').replace(/\.$/, '.0');
     num = num.replace('-', '−');
@@ -57,13 +58,14 @@
     if (a.base !== b.base) out.push('base');
     if ((a.base === 'B0' || b.base === 'B0') && a.base_method !== b.base_method) out.push('base_method');
     if (a.expand !== b.expand) out.push('expand');
+    if (Number(a.event_level) !== Number(b.event_level)) out.push('event_level');
     if (!!a.order_rule !== !!b.order_rule) out.push('order_rule');
     return out;
   }
   function payload() {
     var p = {};
     CFG.ids.forEach(function (id) { p[id] = eff(S, id); });
-    p.t_melt_same = !!S.t_melt_same; p.base = S.base; p.base_method = S.base_method; p.expand = S.expand; p.order_rule = !!S.order_rule;
+    p.t_melt_same = !!S.t_melt_same; p.base = S.base; p.base_method = S.base_method; p.expand = S.expand; p.event_level = Number(S.event_level); p.order_rule = !!S.order_rule;
     return p;
   }
   function matchSet() {
@@ -86,7 +88,7 @@
       // параметры фильтра: строка видна, если параметр действует при выбранном фильтре; при B2c — видна, но недоступна
       var isFilter = !!CFG.filter_use[id];
       if (isFilter) row.hidden = !active({ base: 'B0', base_method: S.base_method }, id);
-      var dis = (id === 't_melt' && S.t_melt_same) || (isFilter && S.base === 'B2c');
+      var dis = (id === 't_melt' && S.t_melt_same) || (id === 'lag_k' && Number(S.lag_days) > 0) || (isFilter && S.base === 'B2c');
       sl.disabled = dis; row.classList.toggle('is-disabled', dis);
       row.classList.toggle('is-dirty', dirty.indexOf(id) >= 0);
       var r1 = qs('.vw-reset1', row);
@@ -112,6 +114,11 @@
     erow.classList.toggle('is-dirty', dirty.indexOf('expand') >= 0);
     qs('#code-expand').textContent = S.expand;
     qs('.vw-reset1', erow).hidden = S.expand === D.expand;
+    var lsel = qs('#sel-event_level'), lrow = qs('.vw-methodrow[data-id="event_level"]');
+    if (Number(lsel.value) !== Number(S.event_level)) lsel.value = String(S.event_level);
+    lrow.classList.toggle('is-dirty', dirty.indexOf('event_level') >= 0);
+    qs('#code-event_level').textContent = S.event_level;
+    qs('.vw-reset1', lrow).hidden = Number(S.event_level) === Number(D.event_level);
     var or = qs('#cb-order_rule'); or.checked = !!S.order_rule;
     var orRow = or.closest('.vw-checkrow');
     orRow.classList.toggle('is-dirty', dirty.indexOf('order_rule') >= 0);
@@ -219,6 +226,7 @@
     qsa('.vw-base-btn').forEach(function (b) { b.addEventListener('click', function () { S.base = b.dataset.base; changed(); }); });
     qs('#sel-base_method').addEventListener('change', function (e) { S.base_method = e.target.value; changed(); });
     qs('#sel-expand').addEventListener('change', function (e) { S.expand = e.target.value; changed(); });
+    qs('#sel-event_level').addEventListener('change', function (e) { S.event_level = Number(e.target.value); changed(); });
     qsa('.vw-reset1').forEach(function (b) {
       b.addEventListener('click', function () {
         var id = b.dataset.reset, D = CFG.defaults;
@@ -383,6 +391,9 @@
       APPLIED = m.params; busy = false;
       qs('#vw-ms').textContent = m.cached ? CFG.ui.cached : CFG.ui.ms.replace('%d', m.ms);
       qs('#vw-error').hidden = true;
+      // у ряда без расчленения grwat кнопка и панель сравнения не нужны
+      var rb = qs('.vw-toggle[data-panel="ref"]'), rp = qs('#panel-ref'), nr = m.has_ref === false;
+      if (rb) { rb.hidden = nr; if (nr) { rp.hidden = true; rb.setAttribute('aria-pressed', 'false'); } }
       render();
     });
     Shiny.addCustomMessageHandler('vw-error', function (m) {

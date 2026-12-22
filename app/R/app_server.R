@@ -52,42 +52,54 @@ vw_window_note <- function(year, mode, r) {
   htmltools::tags$p(class = "vw-note vw-win-note", txt)
 }
 
-# Таблица долей года (она же легенда): SSF, grwat, разница, «до пересчёта»
-vw_shares_table <- function(m, mp = NULL) {
+# Таблица долей года (она же легенда): SSF, grwat, разница, «до пересчёта»; show_no_ref = FALSE — у реки вообще нет
+# сравнения с grwat: без колонки Σ|Δ| и без напоминания об этом
+vw_shares_table <- function(m, mp = NULL, show_no_ref = TRUE) {
   t <- htmltools::tags
-  head <- t$tr(t$th(""), lapply(VW_COMP5, function(k) t$th(scope = "col",
+  head <- t$tr(t$th(""), lapply(VW_COMP, function(k) t$th(scope = "col",
     t$span(class = "vw-sw", style = sprintf("background:%s", VW_COL[[k]])), VW_COMP_NAME[[k]])),
-    t$th(scope = "col", class = "vw-sum", VW_UI$sum_abs))
+    if (show_no_ref) t$th(scope = "col", class = "vw-sum", VW_UI$sum_abs))
   bold <- function(k) !is.null(mp) && !is.na(m$ssf[[k]]) && !is.na(mp$ssf[[k]]) && abs(m$ssf[[k]] - mp$ssf[[k]]) >= 0.005 - 1e-12
-  ssf <- t$tr(t$th(scope = "row", VW_UI$row_ssf), lapply(VW_COMP5, function(k) t$td(class = if (bold(k)) "vw-chg", vw_fmt3(m$ssf[[k]]))),
-              t$td(class = paste("vw-sum", if (!is.null(mp) && !is.na(m$sum_abs) && !is.na(mp$sum_abs) &&
+  ssf <- t$tr(t$th(scope = "row", VW_UI$row_ssf), lapply(VW_COMP, function(k) t$td(class = if (bold(k)) "vw-chg", vw_fmt3(m$ssf[[k]]))),
+              if (show_no_ref) t$td(class = paste("vw-sum", if (!is.null(mp) && !is.na(m$sum_abs) && !is.na(mp$sum_abs) &&
                                                abs(m$sum_abs - mp$sum_abs) >= 0.005 - 1e-12) "vw-chg"), t$b(vw_fmt3(m$sum_abs))))
   has_ref <- !all(is.na(m$ref))
   rows <- list(ssf)
   if (has_ref) {
     rows <- c(rows, list(
-      t$tr(t$th(scope = "row", VW_UI$row_ref), lapply(VW_COMP5, function(k) t$td(if (k %in% VW_REF4) vw_fmt3(m$ref[[k]]) else "—")), t$td()),
+      t$tr(t$th(scope = "row", VW_UI$row_ref), lapply(VW_COMP, function(k) t$td(if (k %in% VW_REF4) vw_fmt3(m$ref[[k]]) else "—")), t$td()),
       t$tr(class = "vw-diff", t$th(scope = "row", VW_UI$row_diff),
-           lapply(VW_COMP5, function(k) t$td(if (k %in% VW_REF4) vw_fmt3(m$ssf[[k]] - m$ref[[k]], TRUE) else "")), t$td())))
+           lapply(VW_COMP, function(k) t$td(if (k %in% VW_REF4) vw_fmt3(m$ssf[[k]] - m$ref[[k]], TRUE) else "")), t$td())))
   }
   if (!is.null(mp)) rows <- c(rows, list(t$tr(class = "vw-prevrow", t$th(scope = "row", VW_UI$row_prev),
-    lapply(VW_COMP5, function(k) t$td(vw_fmt3(mp$ssf[[k]]))), t$td(class = "vw-sum", vw_fmt3(mp$sum_abs)))))
+    lapply(VW_COMP, function(k) t$td(vw_fmt3(mp$ssf[[k]]))), if (show_no_ref) t$td(class = "vw-sum", vw_fmt3(mp$sum_abs)))))
   shiny::tagList(t$table(class = "vw-shares", t$thead(head), t$tbody(rows)),
-                 if (!has_ref) t$p(class = "vw-note", VW_MSG$no_ref))
+                 if (!has_ref && show_no_ref) t$p(class = "vw-note", VW_MSG$no_ref))
 }
 
+# Событие словами: границы, генезис (у смешанного — доли) и на чём он основан: вода на подъёме и лаг
+vw_event_text <- function(ev) {
+  mx <- vw_event_mix(ev)
+  g <- if (is.null(mx)) VW_GEN_NAME[[ev$genesis]] else
+    sprintf("%s: %s", VW_UI$mixed, paste(sprintf("%s %.0f %%", VW_COMP_NAME[names(mx)], 100 * mx), collapse = " + "))
+  sprintf("%s %s–%s, %s; %s %.0f мм, %s %.0f мм%s; σ %.1f–%.1f", VW_UI$event, vw_ddmm(ev$start), vw_ddmm(ev$end), g,
+          VW_UI$ev_melt, ev$melt_rise, VW_UI$ev_rain, ev$rain_rise,
+          if (is.na(ev$lag)) "" else sprintf(" (%s %g %s)", VW_UI$lag, ev$lag, VW_UI$days), ev$sigma_min, ev$sigma_max)
+}
 # Строка под графиком для дня
 vw_hover_text <- function(r, date) {
   d <- r$daily[r$daily$Date == date, ]
   if (!nrow(d) || is.na(d$Q)) return(sprintf("%s · %s", format(date, "%d.%m.%Y"), VW_UI$no_q_short))
-  cs <- VW_COMP5[order(-unlist(d[VW_COMP5]))]
+  cs <- VW_COMP[order(-unlist(d[VW_COMP]))]
   cs <- cs[unlist(d[cs]) > 0.0005 * max(d$Q, 1e-9)]
   parts <- c(format(date, "%d.%m.%Y"), sprintf("Q %s м³/с", vw_fmt_q(d$Q)),
              vapply(cs, function(k) sprintf("%s %s", VW_COMP_NAME[[k]], vw_fmt_q(d[[k]])), ""))
   ev <- vw_event_at(r, date)
-  et <- if (is.null(ev)) VW_UI$no_event else
-    sprintf("%s %s–%s, %s, σ %.1f–%.1f%s", VW_UI$event, vw_ddmm(ev$start), vw_ddmm(ev$end), VW_GEN_NAME[[ev$genesis]],
-            ev$sigma_min, ev$sigma_max, if (is.na(ev$lag)) "" else sprintf(", %s %g %s", VW_UI$lag, ev$lag, VW_UI$days))
+  wv <- r$waves; if (!is.null(wv)) wv <- wv[wv$start <= date & wv$end >= date, ]
+  et <- if (is.null(ev) && !is.null(wv) && nrow(wv))
+    sprintf("%s %s–%s, %s; %s %.0f мм, %s %.0f мм", VW_UI$wave, vw_ddmm(wv$start[1]), vw_ddmm(wv$end[1]), VW_COMP_NAME[[wv$col[1]]],
+            VW_UI$ev_melt, wv$melt_rise[1], VW_UI$ev_rain, wv$rain_rise[1]) else if (is.null(ev)) VW_UI$no_event else
+    vw_event_text(ev)
   list(main = paste(parts, collapse = " · "), event = et)
 }
 
@@ -173,7 +185,7 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       if (!keep_prev) prevr(NULL)
       else if (!is.null(old) && identical(old$river, rv) && !identical(old$key, r$key)) prevr(old)
       cur(r); applied(vw_ui_values(p)); last_ms(ms)
-      send("vw-computed", list(params = vw_ui_values(p), ms = ms, cached = cached, nonce = nonce))
+      send("vw-computed", list(params = vw_ui_values(p), ms = ms, cached = cached, nonce = nonce, has_ref = r$has_ref))
       TRUE
     }
     if (auto_init) shiny::isolate(compute(ctx$default_river, vw_defaults(P), keep_prev = FALSE))
@@ -311,7 +323,8 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
       shiny::req(cur())
       if (!has_q()) return(NULL)
       mp <- if (!is.null(prev_on())) vw_year_metrics(prev_on(), win()) else NULL
-      shiny::tagList(vw_shares_table(metrics(), mp), vw_window_note(yr(), mode(), cur()))
+      shiny::tagList(vw_shares_table(metrics(), mp, show_no_ref = cur()$has_ref), vw_window_note(yr(), mode(), cur()),
+                     if (!is.null(mp)) shiny::tags$p(class = "vw-note vw-win-note vw-prev-note", VW_MSG$prev_line))
     })
     output$hydro <- shiny::renderPlot({
       shiny::req(cur())
@@ -356,7 +369,7 @@ vw_make_server <- function(ctx, auto_init = TRUE, on_send = NULL) {
         t$div(class = "vw-sel-head",
           t$b(sprintf(VW_UI$ann_dates, format(s[1], "%d.%m.%Y"), format(s[2], "%d.%m.%Y"))),
           t$span(class = "vw-muted", sprintf(VW_UI$sel_days, as.integer(s[2] - s[1]) + 1L)),
-          t$span(class = "vw-sel-now", t$span(class = "vw-muted", paste0(VW_UI$sel_now, ": SSF ")), now(sm$shares, VW_COMP5),
+          t$span(class = "vw-sel-now", t$span(class = "vw-muted", paste0(VW_UI$sel_now, ": SSF ")), now(sm$shares, VW_COMP),
                  if (!all(is.na(sm$ref))) list(t$span(class = "vw-muted", " · grwat "), now(sm$ref, VW_REF4)))),
         t$div(class = "vw-sel-choices", role = "group", `aria-label` = VW_UI$should,
           lapply(names(VW_SHOULD_BTN), function(k) t$button(type = "button", class = "vw-choice", `data-should` = k,

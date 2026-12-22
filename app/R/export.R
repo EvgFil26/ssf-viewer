@@ -7,7 +7,7 @@
 VW_EXPORT_WHAT <- c(daily = "суточное расчленение", events = "события", years = "доли по годам", params = "параметры расчёта")
 VW_EXPORT_FMT <- c(comma = "запятая, десятичная точка", excel = "для Excel: «;», десятичная запятая")
 VW_GEN_RU <- c("Snowmelt Flood" = "половодье", "Rainfall Flood" = "дождевой паводок", "Winter Thaw (Early)" = "оттепель",
-               "Winter Thaw (Late)" = "оттепель", "Mixed / Recession" = "смешанное или спад")
+               "Winter Thaw (Late)" = "оттепель")
 
 # Период выгрузки в пределах ряда; NULL, если пересечения нет
 vw_export_range <- function(r, from, to) {
@@ -24,7 +24,7 @@ vw_export_daily <- function(r, from, to) {
   d <- r$daily[r$daily$Date >= from & r$daily$Date <= to, ]
   rd <- function(x, k = 4) round(x, k)
   out <- data.frame(Date = format(d$Date), Q = d$Q, Qbase = rd(d$Qbase), Quick = rd(d$Q - d$Qbase), Qspri = rd(d$Qspri),
-                    Qrain = rd(d$Qrain), Qthaw = rd(d$Qthaw), Qunattr = rd(d$Qunattr), Temp = rd(d$Temp, 2),
+                    Qrain = rd(d$Qrain), Qthaw = rd(d$Qthaw), Temp = rd(d$Temp, 2),
                     Psolid = rd(d$Psolid, 3), Pliquid = rd(d$Pliquid, 3), Melt = rd(d$Melt, 3), Hsnow = rd(d$Hsnow, 2),
                     stringsAsFactors = FALSE)
   if (!all(is.na(d[paste0("ref_", VW_REF4)])))
@@ -43,7 +43,10 @@ vw_export_events <- function(r, from, to) {
   data.frame(start = format(ev$start), peak = format(ev$peak), end = format(ev$end), days = as.integer(ev$end - ev$start) + 1L,
              genesis = ev$genesis, genesis_ru = unname(VW_GEN_RU[ev$genesis]), component = ev$col,
              Qpeak = round(ev$Qpeak, 3), depth = dep, outer = ev$top, leaf = ev$leaf,
-             sigma_min = round(ev$sigma_min, 3), sigma_max = round(ev$sigma_max, 3), lag_days = ev$lag,
+             sigma_min = round(ev$sigma_min, 3), sigma_max = round(ev$sigma_max, 3), lag_days = ev$lag, melt_share = round(ev$ms, 3),
+             main_share = round(ifelse(is.na(ev$w_keep), 1, ev$w_keep), 3),
+             second_component = ifelse(ev$alt %in% VW_FAST & !is.na(ev$w_keep) & ev$w_keep < 1, ev$alt, ""),
+             rise_start = format(ev$rise),
              melt_rise_mm = round(ev$melt_rise, 2), rain_rise_mm = round(ev$rain_rise, 2), hydro_year = ev$wy,
              stringsAsFactors = FALSE)
 }
@@ -58,7 +61,7 @@ vw_export_years <- function(r, mode, from, to) {
     m <- vw_year_metrics(r, w); d <- vw_cut(r, w)
     x <- data.frame(year = label, from = format(w[1]), to = format(w[2]), full = full, days_q = sum(!is.na(d$Q)),
                     Q_mean = round(mean(d$Q, na.rm = TRUE), 4), stringsAsFactors = FALSE)
-    for (k in VW_COMP5) x[[paste0("share_", k)]] <- round(unname(m$ssf[k]), 5)
+    for (k in VW_COMP) x[[paste0("share_", k)]] <- round(unname(m$ssf[k]), 5)
     for (k in VW_REF4) x[[paste0("grwat_share_", k)]] <- round(unname(m$ref[k]), 5)
     x$sum_abs_diff <- round(m$sum_abs, 5)
     x
@@ -80,9 +83,9 @@ vw_export_years <- function(r, mode, from, to) {
 # Параметры расчёта на экране и сведения о выгрузке
 vw_export_params <- function(r, river, river_name, mode, from, to) {
   p <- r$resolved %||% r$params
-  keys <- c(VW_PARAM_KEYS, "base", "base_method", "expand", "order_rule")
+  keys <- c(VW_PARAM_KEYS, "base", "base_method", "expand", "event_level", "order_rule")
   nm <- vapply(keys, function(k) if (!is.null(VW_SLIDERS[[k]])) VW_SLIDERS[[k]]$name else
-    switch(k, base = "базис", base_method = VW_UI$base_method, expand = VW_UI$expand, order_rule = VW_UI$order_rule, k), "")
+    switch(k, base = "базис", base_method = VW_UI$base_method, expand = VW_UI$expand, event_level = VW_UI$event_level, order_rule = VW_UI$order_rule, k), "")
   val <- vapply(keys, function(k) { v <- p[[k]]; if (is.null(v)) "" else if (is.logical(v)) (if (isTRUE(v)) "on" else "off")
                                    else format(v, digits = 15) }, "")
   info <- data.frame(parameter = c("river", "river_name", "period_from", "period_to", "year_window", "exported"),

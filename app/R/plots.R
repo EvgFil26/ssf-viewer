@@ -87,18 +87,21 @@ vw_plot_hydro <- function(r, win, ann = NULL, prev = NULL, height_px = 420, widt
   d <- vw_cut(r, win)
   ev <- vw_events_in(r, win[1], win[2])
   if (!is.null(ev) && nrow(ev)) { ev$depth <- vw_event_depth(ev); ev <- ev[ev$depth < 4, ] }
-  nrow_b <- if (is.null(ev) || !nrow(ev)) 1 else max(ev$depth) + 1
+  # события глубже выбранного уровня (event_level): в расчёте не участвуют, в полосе — бледные
+  hid <- r$hidden
+  if (!is.null(hid)) { hid <- hid[hid$start <= win[2] & hid$end >= win[1] & hid$level <= 4, ]; hid$depth <- hid$level - 1 }
+  nrow_b <- max(1, if (!is.null(ev) && nrow(ev)) max(ev$depth) + 1, if (!is.null(hid) && nrow(hid)) max(hid$depth) + 1)
   row_px <- 9; gap_px <- 3; band_px <- 8 + nrow_b * (row_px + gap_px) + if (!is.null(prev)) 10 else 2
   panel_px <- max(height_px - 4 - 24, 160)
   head_px <- 54                                      # сверху: метки сезона в две строки и буквы над пиками
   qtop <- vw_qmax(r, win) / (1 - head_px / (panel_px - band_px))
   u <- qtop / (panel_px - band_px)                   # данных на пиксель по Y
   ylo <- -band_px * u
-  g <- ggplot2::ggplot() + vw_stack_layers(d, VW_COMP5)
+  g <- ggplot2::ggplot() + vw_stack_layers(d, VW_COMP)
   # прежнее разделение — пунктир по границам слоёв
   if (!is.null(prev)) {
     b <- prev$daily[match(d$Date, prev$daily$Date), ]
-    z <- vw_layers(b, VW_COMP5[1:4])
+    z <- vw_layers(b, VW_COMP[1:3])
     g <- g + ggplot2::geom_line(ggplot2::aes(Date, ymax, group = comp), data = z, colour = VW_INK, alpha = 0.85,
                                 linewidth = vw_lw(1.1), linetype = "22", na.rm = TRUE)
   }
@@ -117,8 +120,14 @@ vw_plot_hydro <- function(r, win, ann = NULL, prev = NULL, height_px = 420, widt
     }
   }
   # полоса событий под нулём: строки по вложенности, засечка в день пика
+  if (!is.null(hid) && nrow(hid)) {
+    hid$y1 <- -(8 + hid$depth * (row_px + gap_px)) * u; hid$y0 <- hid$y1 - row_px * u
+    hid$x0 <- pmax(hid$start, win[1]) - 0.5; hid$x1 <- pmin(hid$end, win[2]) + 0.5
+    g <- g + ggplot2::geom_rect(ggplot2::aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1), data = hid, fill = "#E3E8EC",
+                                colour = "white", linewidth = vw_lw(1), inherit.aes = FALSE)
+  }
   if (!is.null(ev) && nrow(ev)) {
-    ev$comp <- VW_GEN2COMP[ev$genesis]; ev$comp[is.na(ev$comp)] <- "Qunattr"
+    ev$comp <- VW_GEN2COMP[ev$genesis]
     ev$y1 <- -(8 + ev$depth * (row_px + gap_px)) * u; ev$y0 <- ev$y1 - row_px * u
     ev$x0 <- pmax(ev$start, win[1]) - 0.5; ev$x1 <- pmin(ev$end, win[2]) + 0.5
     g <- g + ggplot2::geom_rect(ggplot2::aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1, fill = comp), data = ev,
@@ -138,9 +147,15 @@ vw_plot_hydro <- function(r, win, ann = NULL, prev = NULL, height_px = 420, widt
       lv <- lv[keep, ]
       if (nrow(lv)) {
         lv$lab <- VW_GEN_LETTER[lv$genesis]; lv$lab[is.na(lv$lab)] <- "?"
+        # смешанный генезис: обе буквы, первая — чьей воды больше
+        mix <- lapply(seq_len(nrow(lv)), function(i) vw_event_mix(lv[i, ]))
+        two <- !vapply(mix, is.null, TRUE)
+        lv$lab[two] <- vapply(mix[two], function(m) paste(VW_COMP_LETTER[names(m)], collapse = "+"), "")
+        lv$comp[two] <- vapply(mix[two], function(m) names(m)[1], "")
         lv$y <- pmin(lv$Qp + 13 * u, qtop - 10 * u)
-        g <- g + ggplot2::geom_point(ggplot2::aes(peak, y, colour = comp), data = lv, shape = 22, fill = "white",
-                                     size = 15 * 0.75 / ggplot2::.pt * 2.2, stroke = vw_lw(1.6) * 1.3, inherit.aes = FALSE) +
+        lv$wd <- ifelse(two, 34, 17) * (as.numeric(diff(win)) + 1) / max(width_px - VW_MARGIN_L - VW_MARGIN_R, 200)
+        g <- g + ggplot2::geom_tile(ggplot2::aes(peak, y, colour = comp, width = wd), height = 17 * u, data = lv, fill = "white",
+                                    linewidth = vw_lw(1.6), inherit.aes = FALSE) +
           ggplot2::geom_text(ggplot2::aes(peak, y, label = lab), data = lv, family = VW_FONT, fontface = "bold",
                              size = vw_fs(12), colour = VW_INK, inherit.aes = FALSE) +
           ggplot2::scale_colour_manual(values = VW_COL)
@@ -265,7 +280,7 @@ vw_plot_tree <- function(r, win) {
     t <- data.frame(x0 = d0 + (tr$xmin - 1) - 0.5, x1 = d0 + (tr$xmax - 1) + 0.5, y0 = tr$ymin, y1 = tr$ymax,
                     type = tr$type, sig = tr$is_significant & tr$type == "Peak", gen = tr$genesis)
     t <- t[t$x1 >= win[1] & t$x0 <= win[2], ]
-    t$comp <- ifelse(t$sig, VW_GEN2COMP[t$gen], NA); t$comp[t$sig & is.na(t$comp)] <- "Qunattr"
+    t$comp <- ifelse(t$sig, VW_GEN2COMP[t$gen], NA)
     t$x0 <- pmax(t$x0, win[1] - 0.5); t$x1 <- pmin(t$x1, win[2] + 0.5)
     t$y0 <- pmax(t$y0, 2); t$y1 <- pmin(t$y1, 43)
     pk <- t$type == "Peak"
