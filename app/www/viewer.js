@@ -19,14 +19,21 @@
   function valueText(id, v) {
     var s = CFG.sliders[id];
     if (v === null || v === undefined || isNaN(v)) return '—';
+    if (Number(v) === 0 && s.zero) return s.zero;
     var num = (Number(v) * (s.mult || 1)).toFixed(s.digits);
     if ([].concat(CFG.trim0).indexOf(id) >= 0) num = num.replace(/0+$/, '').replace(/\.$/, '.0');
     num = num.replace('-', '−');
-    return s.unit ? num + ' ' + s.unit : num;
+    return s.unit ? num + ' ' + unitText(s, Number(v)) : num;
+  }
+  // единица при числе n: 1 уровень, 2 уровня, 5 уровней (как vw_unit_text в texts.R)
+  function unitText(s, n) {
+    var i = n % 10, teen = n % 100 >= 11 && n % 100 <= 14;
+    if (!s.unit2) return s.unit;
+    return i === 1 && !teen ? s.unit1 : (i >= 2 && i <= 4 && !teen ? s.unit2 : s.unit);
   }
 
-  function setVal(el, id, txt) {
-    var u = CFG.sliders[id].unit, i = txt.lastIndexOf(' ' + u);
+  function setVal(el, id, txt, v) {
+    var u = unitText(CFG.sliders[id], Number(v)), i = txt.lastIndexOf(' ' + u);
     if (u && i > 0 && i + u.length + 1 === txt.length) {
       el.innerHTML = '';
       el.appendChild(document.createTextNode(txt.slice(0, i) + ' '));
@@ -36,22 +43,32 @@
 
   /* --- состояние --- */
   function eqv(a, b) { return Math.abs(Number(a) - Number(b)) < EPS; }
+  function same(a, b, k) { return k === 'base_method' ? a[k] === b[k] : eqv(a[k], b[k]); }
+  // действует ли параметр при методе базиса method (как vw_param_active в texts.R); недействующие ползунки скрыты
+  function active(id, method) { var u = CFG.filter_use[id]; return !u || [].concat(u).indexOf(method) >= 0; }
+  // чем состояние a отличается от расчёта b; скрытые при методе a параметры не считаются
   function changedKeys(a, b) {
     if (!a || !b) return [];
-    return CFG.ids.filter(function (id) { return !eqv(a[id], b[id]); });
+    return CFG.keys.filter(function (k) { return active(k, a.base_method) && !same(a, b, k); });
   }
-  function payload() { var p = {}; CFG.ids.forEach(function (id) { p[id] = S[id]; }); return p; }
+  function payload() { var p = {}; CFG.keys.forEach(function (k) { p[k] = S[k]; }); return p; }
 
   /* --- отрисовка состояния --- */
   function render() {
     var D = CFG.defaults, dirty = changedKeys(S, APPLIED);
-    CFG.ids.forEach(function (id) {
+    CFG.keys.forEach(function (id) {
       var row = qs('.vw-param[data-id="' + id + '"]'), sl = qs('#sl-' + id), v = S[id];
-      if (!row || !sl) return;
-      if (document.activeElement !== sl || Number(sl.value) !== Number(v)) sl.value = v;
-      setVal(qs('#val-' + id), id, valueText(id, v));
+      if (!row) return;
+      if (sl) {
+        if (document.activeElement !== sl || Number(sl.value) !== Number(v)) sl.value = v;
+        setVal(qs('#val-' + id), id, valueText(id, v), v);
+      } else {
+        var sel = qs('#sel-' + id); if (sel.value !== v) sel.value = v;
+        qs('#note-' + id).textContent = CFG.base_notes[v];
+      }
+      row.hidden = !active(id, S.base_method);
       row.classList.toggle('is-dirty', dirty.indexOf(id) >= 0);
-      qs('.vw-reset1', row).hidden = eqv(S[id], D[id]);
+      qs('.vw-reset1', row).hidden = same(S, D, id);
     });
     // кнопка и строка состояния
     var btn = qs('#vw-recalc'), st = qs('#vw-status'), txt = qs('#vw-status-text');
@@ -61,7 +78,11 @@
     btn.textContent = busy ? CFG.msg.busy : CFG.msg.recalc;
     st.classList.toggle('is-dirty', isDirty);
     if (busy) txt.textContent = CFG.msg.busy;
-    else if (isDirty) txt.textContent = CFG.msg.dirty.replace('%s', dirty.map(function (k) { return CFG.names[k]; }).join(', '));
+    else if (isDirty) {
+      // длинный список сокращается, чтобы блок с кнопками не вытеснял параметры
+      var more = dirty.length > 4 ? dirty.length - 3 : 0, names = dirty.slice(0, more ? 3 : 4).map(function (k) { return CFG.names[k]; });
+      txt.textContent = CFG.msg.dirty.replace('%s', names.join(', ') + (more ? CFG.msg.dirty_more.replace('%d', more) : ''));
+    }
     else txt.textContent = CFG.msg.clean;
     document.querySelector('.vw-app').classList.toggle('is-busy', busy);
     qsa('.vw-ann-dirty').forEach(function (p) { p.hidden = !isDirty; });
@@ -142,6 +163,7 @@
       });
       sl.addEventListener('pointerup', function () { setTimeout(function () { sl.blur(); }, 0); });
     });
+    qs('#sel-base_method').addEventListener('change', function (e) { S.base_method = e.target.value; changed(); });
     qsa('.vw-reset1').forEach(function (b) {
       b.addEventListener('click', function () {
         var id = b.dataset.reset, D = CFG.defaults;

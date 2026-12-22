@@ -17,16 +17,19 @@ VW_GEN_LETTER <- c("Snowmelt Flood" = "П", "Rainfall Flood" = "Д", "Winter Tha
 VW_COMP_LETTER <- c(Qspri = "П", Qrain = "Д", Qthaw = "О")
 VW_RIVERS  <- c("protva", "khoper", "unzha", "chegl", "sukhona", "norway")   # Норвегия последней
 VW_SHOULD  <- c("spring", "rain", "thaw", "base", "boundary_earlier", "boundary_later", "other")
-# В пометке — четыре параметра панели. До v12 параметров было больше (набор снега, лаг, фильтр базиса и др.): при чтении
-# лишние столбцы пропускаются, а перед первой записью в такой файл рядом остаётся его копия (<имя>_до_v12.csv).
-VW_ANN_COLS <- c("id", "created", "river", "year", "date_from", "date_to", "mf", "t_thresh", "wave_h", "filter_a",
+# Параметры расчёта, которые задаёт интерфейс: порядок на панели и в справке, ключ кеша, пометка, выгрузка.
+# base_method - текст (VW_BASE_METHODS), остальные - ползунки (VW_SLIDERS)
+VW_PARAM_KEYS <- c("mf", "t_thresh", "t_melt", "sig_levels", "noise_k", "wave_h", "base_method", "filter_a", "filter_k", "filter_c", "filter_aq")
+# В пометке — параметры панели. До v12 были и другие (набор снега, лаг, границы событий и др.): при чтении лишние столбцы
+# пропускаются, а перед первой записью в такой файл рядом остаётся его копия (<имя>_до_v12.csv). В файле v12 параметров
+# меньше: недостающие столбцы пустые, пустое значение — умолчание.
+VW_ANN_COLS <- c("id", "created", "river", "year", "date_from", "date_to", VW_PARAM_KEYS,
                  "lag_median", "is_now", "share_Qbase", "share_Qspri", "share_Qrain", "share_Qthaw",
                  "ref_share_Qbase", "ref_share_Qspri", "ref_share_Qrain", "ref_share_Qthaw",
                  "events_now", "should_be", "comment")
-VW_ANN_NUM <- c("id", "year", "mf", "t_thresh", "wave_h", "filter_a", "lag_median", grep("share_", VW_ANN_COLS, value = TRUE))
-# Параметры расчёта, которые задаёт интерфейс (ключ кеша, сравнение пометки с расчётом)
-VW_PARAM_KEYS <- c("mf", "t_thresh", "wave_h", "filter_a")
-# Константы, от которых зависит дерево Уиткина (ключ кеша дерева вместе с Q)
+VW_ANN_NUM <- c("id", "year", setdiff(VW_PARAM_KEYS, "base_method"), "lag_median", grep("share_", VW_ANN_COLS, value = TRUE))
+# Константы, от которых зависит дерево Уиткина (ключ кеша дерева вместе с Q). Значимость (sig_levels, noise_k, wave_h) модель
+# проверяет после дерева, по готовому дереву, поэтому её здесь нет
 VW_TREE_CONST <- c("SIGMA_MIN", "SIGMA_MAX", "NUM_SIGMAS", "GAP_MAX", "SEG_MIN", "LXX_EPS_REL", "LXX_EPS_ABS",
                    ".fix_lxx", ".fix_match", "expand")
 
@@ -168,7 +171,8 @@ vw_read_river <- function(river, rivers_dir) {
 }
 
 # --- Параметры ------------------------------------------------------------------------------------
-# ui — значения ползунков с клиента (VW_SLIDER_IDS); отсутствующие — умолчание. Остальное — константы прототипа.
+# ui — значения панели с клиента (VW_PARAM_KEYS); отсутствующие — умолчание. Остальное — константы прототипа.
+# Порог таяния передаётся числом всегда, поэтому за границей снега и дождя он не следует.
 vw_num1 <- function(x) { x <- suppressWarnings(as.numeric(unlist(x))); if (length(x) != 1) NA_real_ else x }
 vw_make_params <- function(P, ui = list()) {
   d <- vw_defaults(P)
@@ -176,12 +180,16 @@ vw_make_params <- function(P, ui = list()) {
   g <- function(k) if (is.null(ui[[k]])) d[[k]] else ui[[k]]
   args <- lapply(stats::setNames(VW_SLIDER_IDS, VW_SLIDER_IDS), function(k) {
     v <- vw_num1(g(k)); if (is.na(v)) stop(sprintf("параметр «%s» не задан числом", VW_SLIDERS[[k]]$name)); v })
-  do.call(P$ssf_params, args)
+  bm <- as.character(unlist(g("base_method")))
+  if (length(bm) != 1 || !bm %in% names(VW_BASE_METHODS)) stop("неизвестный метод базисного стока")
+  do.call(P$ssf_params, c(args, base_method = bm))
 }
-# Обратно: параметры прототипа -> значения ползунков (для клиента)
-vw_ui_values <- function(p) stats::setNames(lapply(VW_SLIDER_IDS, function(k) p[[k]]), VW_SLIDER_IDS)
-# Ключ кеша: река + все параметры, которые задаёт интерфейс
-vw_key <- function(river, p) paste(river, paste(vapply(VW_PARAM_KEYS, function(k) format(p[[k]], digits = 15), ""), collapse = "|"), sep = "#")
+# Обратно: параметры прототипа -> значения панели (для клиента)
+vw_ui_values <- function(p) stats::setNames(lapply(VW_PARAM_KEYS, function(k) p[[k]]), VW_PARAM_KEYS)
+# Параметры, от которых зависит расчёт при методе базиса method: без ползунков чужих фильтров (они скрыты на панели)
+vw_active_keys <- function(method) VW_PARAM_KEYS[vapply(VW_PARAM_KEYS, vw_param_active, TRUE, method = method)]
+# Ключ кеша: река + действующие параметры панели
+vw_key <- function(river, p) paste(river, paste(vapply(vw_active_keys(p$base_method), function(k) format(p[[k]], digits = 15), ""), collapse = "|"), sep = "#")
 
 # --- Расчёт всей реки (с кешем готовых результатов) -----------------------------------------------------
 # Пересчёт всегда идёт по ВСЕМУ ряду реки (ssf_separate), окна нет: ускорение только за счёт кеша дерева Уиткина
@@ -405,7 +413,7 @@ vw_annotation_row <- function(r, river, year, from, to, should_be, comment = "",
   comment <- gsub("\r\n?", "\n", enc2utf8(as.character(if (is.null(comment)) "" else comment)))
   a <- data.frame(id = id, created = created, river = river, year = as.numeric(year),
                   date_from = format(sm$from), date_to = format(sm$to),
-                  mf = p$mf, t_thresh = p$t_thresh, wave_h = p$wave_h, filter_a = p$filter_a,
+                  p[VW_PARAM_KEYS],
                   lag_median = as.numeric(r$lag_median), is_now = sm$is_now, stringsAsFactors = FALSE)
   for (k in VW_COMP) a[[paste0("share_", k)]] <- round(unname(sm$shares[k]), 6)
   for (k in VW_REF4) a[[paste0("ref_share_", k)]] <- round(unname(sm$ref[k]), 6)
@@ -444,6 +452,8 @@ vw_read_ann <- function(file) {
   a <- utils::read.csv(file, fileEncoding = "UTF-8", colClasses = "character", na.strings = character(0),
                        check.names = FALSE, stringsAsFactors = FALSE)
   if ("tau" %in% names(a) && !"lag_median" %in% names(a)) names(a)[names(a) == "tau"] <- "lag_median"  # старый заголовок
+  # до v11 порог шума сравнивался с самим расходом, а не с высотой паводка (обычное значение 35): такое число не берётся
+  if (length(setdiff(names(a), VW_ANN_COLS)) && nrow(a)) a$noise_k <- ""
   for (k in setdiff(VW_ANN_COLS, names(a))) a[[k]] <- if (nrow(a)) "" else character(0)
   a <- a[VW_ANN_COLS]
   for (k in VW_ANN_NUM) a[[k]] <- suppressWarnings(as.numeric(ifelse(a[[k]] == "", NA, a[[k]])))
@@ -462,13 +472,17 @@ vw_delete_ann <- function(id, file) {
 }
 # Пометка с умолчаниями вместо пустых значений (файл старого формата)
 vw_ann_filled <- function(a, defaults) {
-  for (k in VW_SLIDER_IDS) if (is.null(a[[k]]) || is.na(a[[k]])) a[[k]] <- defaults[[k]]
+  empty <- function(k) is.null(a[[k]]) || is.na(a[[k]])
+  # в v12 своего порога таяния не было: он равнялся границе снега и дождя
+  if (empty("t_melt") && !empty("t_thresh")) a$t_melt <- a$t_thresh
+  for (k in VW_SLIDER_IDS) if (empty(k)) a[[k]] <- defaults[[k]]
+  if (!isTRUE(a$base_method %in% names(VW_BASE_METHODS))) a$base_method <- defaults$base_method
   a
 }
-# Значения ползунков из пометки (для «выставить параметры пометки»); пустые — умолчание
-vw_ui_from_ann <- function(a, defaults) { a <- vw_ann_filled(a, defaults); stats::setNames(lapply(VW_SLIDER_IDS, function(k) a[[k]]), VW_SLIDER_IDS) }
-# Совпадают ли параметры пометки с показанным расчётом (пустые значения старой пометки — как умолчание)
+# Значения панели из пометки (для «выставить параметры пометки»); пустые — умолчание
+vw_ui_from_ann <- function(a, defaults) vw_ui_values(vw_ann_filled(a, defaults))
+# Совпадают ли параметры пометки с показанным расчётом (пустые значения старой пометки — как умолчание); скрытые не сравниваются
 vw_ann_same_params <- function(a, p, defaults) {
-  a <- vw_ann_filled(a, defaults)
-  isTRUE(all.equal(unname(unlist(a[VW_PARAM_KEYS])), unname(unlist(p[VW_PARAM_KEYS]))))
+  a <- vw_ann_filled(a, defaults); k <- setdiff(vw_active_keys(p$base_method), "base_method")
+  identical(a$base_method, p$base_method) && isTRUE(all.equal(unname(unlist(a[k])), unname(unlist(p[k]))))
 }

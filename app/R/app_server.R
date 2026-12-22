@@ -1,7 +1,7 @@
 # =====================================================================
 # app_server.R — контекст (прототип с кешем дерева, ряды) и сервер просмотрщика v2.
 # Протокол с клиентом (www/viewer.js):
-#   клиент -> recalc {значения ползунков, nonce}; nav {what: year|river, step}; river, year, win_mode, show_prev,
+#   клиент -> recalc {значения параметров панели (VW_PARAM_KEYS), nonce}; nav {what: year|river, step}; river, year, win_mode, show_prev,
 #             hydro_brush, hydro_hover, clear_sel, ann_save {should_be, comment}, ann_go, ann_del, ann_apply,
 #             export {what, period: year|custom, from, to, fmt, nonce}; up_all, up_q, up_meteo (файлы);
 #             up_go {mode: one|two, name, nonce}; up_sample {nonce}

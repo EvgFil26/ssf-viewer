@@ -83,8 +83,13 @@ vw_export_years <- function(r, mode, from, to) {
 # Параметры расчёта на экране и сведения о выгрузке
 vw_export_params <- function(r, river, river_name, mode, from, to) {
   p <- r$resolved %||% r$params
-  keys <- VW_PARAM_KEYS
-  nm <- vapply(keys, function(k) { x <- VW_SLIDERS[[k]]; if (nzchar(x$unit) && is.null(x$mult)) paste0(x$name, ", ", x$unit) else if (!is.null(x$mult)) paste0(x$name, ", доля среднего расхода года") else x$name }, "")
+  keys <- vw_active_keys(p$base_method)               # без параметров чужих фильтров
+  nm <- vapply(keys, function(k) {
+    if (k == "base_method") return(sprintf("%s: %s", VW_UI$base_method, VW_BASE_METHODS[[p$base_method]]))
+    x <- VW_SLIDERS[[k]]
+    paste0(x$name, if (!is.null(x$mult)) ", доля среднего расхода года" else if (nzchar(x$unit)) paste0(", ", x$unit),
+           if (!is.null(x$zero)) paste0(" (0 - ", x$zero, ")"))
+  }, "")
   val <- vapply(keys, function(k) format(p[[k]], digits = 15), "")
   info <- data.frame(parameter = c("river", "river_name", "period_from", "period_to", "year_window", "exported", "model_version"),
                      value = c(river, river_name, format(from), format(to), mode, format(Sys.time(), "%Y-%m-%d %H:%M"), p$.rules),

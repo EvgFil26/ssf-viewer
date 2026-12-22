@@ -219,12 +219,15 @@ vw_plot_meteo <- function(r, win) {
       (if (!last) ggplot2::theme(axis.text.x = ggplot2::element_blank(), axis.ticks.x = ggplot2::element_blank()))
   }
   # температура и пороги
-  tr <- range(c(d$Temp, p$t_thresh, 0), na.rm = TRUE); tr <- tr + c(-0.08, 0.25) * diff(tr)
-  thr <- data.frame(y = p$t_thresh, lab = sprintf(VW_UI$thr_snow, vw_value_text("t_thresh", p$t_thresh)))
+  tr <- range(c(d$Temp, p$t_thresh, p$t_melt, 0), na.rm = TRUE); tr <- tr + c(-0.08, 0.25) * diff(tr)
+  # один порог — одна линия; разные — две: граница снега и дождя сплошная, порог таяния пунктиром
+  thr <- if (isTRUE(all.equal(p$t_melt, p$t_thresh))) data.frame(y = p$t_thresh, lab = sprintf(VW_UI$thr_both, vw_value_text("t_thresh", p$t_thresh)))
+         else data.frame(y = c(p$t_thresh, p$t_melt), lab = c(sprintf(VW_UI$thr_snow, vw_value_text("t_thresh", p$t_thresh)),
+                                                              sprintf(VW_UI$thr_melt, vw_value_text("t_melt", p$t_melt))))
   gT <- ggplot2::ggplot() +
-    ggplot2::geom_hline(yintercept = thr$y, colour = VW_INK2, linewidth = vw_lw(1), linetype = "solid") +
+    ggplot2::geom_hline(yintercept = thr$y, colour = VW_INK2, linewidth = vw_lw(1), linetype = c("solid", "22")[seq_len(nrow(thr))]) +
     ggplot2::geom_line(ggplot2::aes(Date, Temp), data = d, colour = VW_METEO_COL[["temp"]], linewidth = vw_lw(1.2), na.rm = TRUE) +
-    ggplot2::annotate("label", x = win[2], y = thr$y, label = thr$lab, hjust = 1, vjust = -0.15,
+    ggplot2::annotate("label", x = win[2], y = thr$y, label = thr$lab, hjust = 1, vjust = ifelse(thr$y == max(thr$y), -0.15, 1.15),
                       family = VW_FONT, size = vw_fs(12), colour = VW_INK2, fill = "#FFFFFFD9", border.colour = NA,
                       label.padding = ggplot2::unit(1.5, "pt"))
   gT <- row(gT, tr[1], tr[2], VW_UI$unit_t)

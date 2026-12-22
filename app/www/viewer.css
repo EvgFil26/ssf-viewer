@@ -126,18 +126,23 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .vw-tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 700; }
 .vw-tabpanel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .vw-tab-ann { overflow-y: auto; padding: 8px 12px; }
-.vw-params-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 12px 8px 14px; }
-.vw-group { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 13px; margin: 8px 0 0 0; }
+.vw-params-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 0 12px 8px 14px; }
+.vw-group { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 13px; margin: 6px 0 0 0; }
 .vw-group::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
-.vw-param { position: relative; padding: 3px 0 0 0; }
+.vw-param { position: relative; padding: 2px 0 0 0; }
 .vw-param::before { content: ""; position: absolute; left: -14px; top: 4px; bottom: 2px; width: 3px; background: transparent; }
 .vw-param.is-dirty::before { background: var(--ink); }
 .vw-param.is-dirty .vw-param-name { font-weight: 700; }
 .vw-param-head { display: flex; align-items: center; gap: 3px; min-height: 22px; }
-.vw-param-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vw-param-name { flex: 1; min-width: 0; line-height: 1.2; }
 .vw-param-val { font-weight: 700; white-space: nowrap; }
-.vw-param-note { color: var(--ink2); font-size: 14px; line-height: 1.3; margin: 0 0 10px 0; }
-.vw-unit { font-weight: 400; color: var(--ink2); font-size: 13px; }
+.vw-param-note { color: var(--ink2); font-size: 13px; line-height: 1.25; margin: 0 0 6px 0; }
+.vw-unit { font: 400 13px "PT Sans Narrow", sans-serif; color: var(--ink2); }
+/* список методов базисного стока */
+.vw-param-method .vw-param-name { flex: 0 0 auto; margin-right: 5px; }
+.vw-param-method .vw-param-note { margin-top: 3px; }
+.vw-method-select { flex: 1 1 auto; min-width: 0; height: 26px; border: 1px solid var(--line); border-radius: 3px;
+  background: var(--surface); padding: 0 4px; font-weight: 700; cursor: pointer; }
 .vw-help:focus-visible { outline: none; }
 .vw-q, .vw-reset1 {
   flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
@@ -145,13 +150,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .vw-q:hover, .vw-reset1:hover { border-color: var(--ink); color: var(--ink); }
 .vw-reset1 { border-color: transparent; font-size: 15px; }
+/* «↺» стоит справа от ползунка: место под него есть всегда, название и значение не сжимаются */
+.vw-param > .vw-reset1 { position: absolute; right: 0; top: 22px; z-index: 1; }
 
 /* ползунок: засечка умолчания, утолщённый участок Ф3 */
-.vw-range { position: relative; height: 22px; }
+.vw-range { position: relative; height: 18px; margin-right: 24px; }
 .vw-range-track { position: absolute; left: 7px; right: 7px; top: 0; bottom: 0; pointer-events: none; }
-.vw-range-f3 { position: absolute; top: 9px; height: 4px; background: #A9B4BE; border-radius: 2px; }
-.vw-range-def { position: absolute; top: 4px; width: 2px; height: 14px; margin-left: -1px; background: var(--ink2); }
-.vw-slider { -webkit-appearance: none; appearance: none; position: relative; width: 100%; height: 22px; margin: 0; background: transparent; cursor: pointer; }
+.vw-range-f3 { position: absolute; top: 7px; height: 4px; background: #A9B4BE; border-radius: 2px; }
+.vw-range-def { position: absolute; top: 2px; width: 2px; height: 14px; margin-left: -1px; background: var(--ink2); }
+.vw-slider { -webkit-appearance: none; appearance: none; position: relative; width: 100%; height: 18px; margin: 0; background: transparent; cursor: pointer; }
 .vw-slider::-webkit-slider-runnable-track { height: 2px; background: var(--line); }
 .vw-slider::-moz-range-track { height: 2px; background: var(--line); }
 .vw-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--ink);
@@ -162,7 +169,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .vw-slider:focus-visible { outline-offset: 0; }
 
 .vw-checkrow { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-top: 4px; }
-  background: var(--surface); padding: 0 4px; cursor: pointer; }
 .vw-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; flex: 1; }
 .vw-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ink); }
 .vw-checkrow.is-dirty .vw-check { font-weight: 700; }

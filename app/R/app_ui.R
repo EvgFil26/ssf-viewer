@@ -7,9 +7,10 @@
 
 vw_config_json <- function(P, rivers = VW_RIVERS) {
   jsonlite::toJSON(list(
-    defaults = vw_defaults(P), sliders = VW_SLIDERS, ids = VW_SLIDER_IDS,
+    defaults = vw_defaults(P), sliders = VW_SLIDERS, ids = VW_SLIDER_IDS, keys = VW_PARAM_KEYS,
+    filter_use = VW_FILTER_USE, base_notes = as.list(VW_BASE_NOTES),
     tips = VW_TIPS, msg = VW_MSG, up_max_mb = VW_UP_MAX_MB, ui = VW_UI[c("ms", "cached")],
-    names = lapply(VW_SLIDERS, `[[`, "name"), trim0 = VW_TRIM0,
+    names = c(lapply(VW_SLIDERS, `[[`, "name"), base_method = VW_UI$base_method), trim0 = VW_TRIM0,
     groups = VW_GROUPS, rivers = as.list(rivers)), auto_unbox = TRUE, digits = NA, null = "null")
 }
 
@@ -23,23 +24,35 @@ vw_reset1 <- function(id, label) {
                      title = NULL, `aria-label` = paste0(VW_UI$reset1, ": ", label), `data-tip` = VW_UI$reset1, "↺")
 }
 
-# Строка параметра: название, значение, «?» (справка), «↺»; ползунок; пояснение обычными словами — видно всегда
-vw_slider_row <- function(id, def) {
+# Строка параметра: название, значение, «?» (справка); ползунок и «↺»; пояснение обычными словами — видно всегда.
+# method — метод базиса при открытии: ползунки чужих фильтров скрыты
+vw_slider_row <- function(id, def, method) {
   s <- VW_SLIDERS[[id]]
   pct <- function(v) sprintf("%.2f%%", 100 * (v - s$min) / (s$max - s$min))
-  shiny::div(class = "vw-param", `data-id` = id,
+  shiny::div(class = "vw-param", `data-id` = id, hidden = if (!vw_param_active(id, method)) NA,
     shiny::div(class = "vw-param-head",
       shiny::tags$label(class = "vw-param-name", `for` = paste0("sl-", id), s$name),
       shiny::tags$span(class = "vw-param-val", id = paste0("val-", id), vw_value_text(id, def)),
-      vw_q(VW_TIPS$help, id, s$name), vw_reset1(id, s$name)),
+      vw_q(VW_TIPS$help, id, s$name)),
+    vw_reset1(id, s$name),
     shiny::div(class = "vw-range",
       shiny::div(class = "vw-range-track", `aria-hidden` = "true",
-        shiny::div(class = "vw-range-f3", style = sprintf("left:%s;width:%s", pct(s$f3[1]), sprintf("%.2f%%", 100 * diff(s$f3) / (s$max - s$min)))),
+        if (!is.null(s$f3)) shiny::div(class = "vw-range-f3", style = sprintf("left:%s;width:%s", pct(s$f3[1]), sprintf("%.2f%%", 100 * diff(s$f3) / (s$max - s$min)))),
         shiny::div(class = "vw-range-def", style = sprintf("left:%s", pct(def)))),
       shiny::tags$input(type = "range", id = paste0("sl-", id), class = "vw-slider", `data-id` = id,
                         min = s$min, max = s$max, step = s$step, value = def,
                         `aria-describedby` = paste0("val-", id, " note-", id))),
     shiny::div(class = "vw-param-note", id = paste0("note-", id), s$note))
+}
+# Метод базисного стока — список; пояснение под ним — о выбранном методе (меняет viewer.js)
+vw_method_row <- function(def) {
+  shiny::div(class = "vw-param vw-param-method", `data-id` = "base_method",
+    shiny::div(class = "vw-param-head",
+      shiny::tags$label(class = "vw-param-name", `for` = "sel-base_method", VW_UI$base_method_short),
+      shiny::tags$select(id = "sel-base_method", class = "vw-method-select", `aria-describedby` = "note-base_method",
+        lapply(names(VW_BASE_METHODS), function(m) shiny::tags$option(value = m, selected = if (m == def) NA, VW_BASE_METHODS[[m]]))),
+      vw_reset1("base_method", VW_UI$base_method), vw_q(VW_TIPS$help, "base_method", VW_UI$base_method)),
+    shiny::div(class = "vw-param-note", id = "note-base_method", VW_BASE_NOTES[[def]]))
 }
 vw_group <- function(key) shiny::div(class = "vw-group", shiny::span(VW_GROUPS[[key]]))
 
@@ -47,7 +60,8 @@ vw_params_tab <- function(P) {
   d <- vw_defaults(P); g <- vapply(VW_SLIDERS, `[[`, "", "group")
   shiny::tagList(
     shiny::div(class = "vw-params-scroll",
-      lapply(names(VW_GROUPS), function(k) list(vw_group(k), lapply(names(g)[g == k], function(id) vw_slider_row(id, d[[id]]))))),
+      lapply(names(VW_GROUPS), function(k) list(vw_group(k), if (k == "base") vw_method_row(d$base_method),
+                                                lapply(names(g)[g == k], function(id) vw_slider_row(id, d[[id]], d$base_method))))),
     shiny::div(class = "vw-recalc",
       shiny::div(class = "vw-status", id = "vw-status", `aria-live` = "polite",
                  shiny::span(id = "vw-status-text", VW_MSG$clean), shiny::span(class = "vw-ms", id = "vw-ms")),

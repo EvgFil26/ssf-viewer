@@ -1,6 +1,12 @@
 # =====================================================================
-# ssf_proto.R (v12) — прототип расчленения суточного гидрографа «SSF + модель снеготаяния»
+# ssf_proto.R (v13) — прототип расчленения суточного гидрографа «SSF + модель снеготаяния»
 #   (модель A″ + лаг талой воды по подъёму события, настраиваемый; выбор фильтра базиса)
+# v13 против v12 (копия v12 — params13/ssf_proto_v12_final.R; решение автора 22.12.2026; числа — params13/README.md):
+#   базис не падает вместе с паводком: за сутки он теряет не больше 1 − BASE_FALL_K = 5 % (.ssf_limit_fall);
+#   нет занижения базиса в начале и конце ряда (.ssf_bf_recursive, init0);
+#   мелкие колебания, для которых модель не видит воды, получают генезис по снегу и сезону, а не уходят в базис: базис — всегда кривая метода;
+#   base_method = "kudelin" — расчленение Б. И. Куделина (.ssf_kudelin); порог шума noise_k — к высоте волны (умолчание 0 — выключен);
+#   основные параметры — также t_melt, sig_levels, noise_k, base_method. v12 побитово: ssf_params(.rules = "v12").
 # v12 против v11 (копия v11 — params12/ssf_proto_v11_final.R; решение автора 22.12.2026: минимум важных параметров; числа — params12/README.md):
 #   основных параметров четыре — mf, t_thresh, wave_h, filter_a; остальные стали дополнительными или константами;
 #   базис не повторяет расход в начале паводка: в последнем проходе фильтра быстрый сток не меньше нуля (.base_pos);
@@ -70,7 +76,7 @@
 # Недокументированные: .tau — лаг талой воды (NULL — по подъёму события; число — один лаг на все события;
 #   "series" — τ_m по ряду, как A″); .fix_lxx, .fix_match — исправления дерева (тесты регрессии).
 .ssf_expand_modes <- function() c("qmin", "lxx", "none")
-.ssf_base_methods <- function() c("lynehollick", "chapman", "boughton", "jakeman", "maxwell")
+.ssf_base_methods <- function() c("lynehollick", "chapman", "boughton", "jakeman", "maxwell", "kudelin")
 .ssf_snow_sets <- function() list(`1` = list(mf = 1, t_thresh = 1, t_melt = 0), `2` = list(mf = 3, t_thresh = 1, t_melt = NULL),
                                   `3` = list(mf = 1.5, t_thresh = 0, t_melt = 1))
 ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = "qmin") {
@@ -80,12 +86,12 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
   expand <- match.arg(expand, .ssf_expand_modes())
   s <- sets[[as.character(snow_set)]]
   p <- list(
-    # основные (4) — видны пользователю
-    mf = s$mf, t_thresh = s$t_thresh, wave_h = 0.1, filter_a = 0.925,
-    # дополнительные — для исследований, в просмотрщике не показываются: результат меняют мало (params12/importance.csv);
-    # порог таяния NULL — равен t_thresh; filter_k, filter_c, filter_aq — для однопроходных фильтров базиса (как в grwat)
-    snow_set = as.integer(snow_set), t_melt = s$t_melt, sig_levels = 10, expand = expand, lag_k = 2, lag_days = 0, order_rule = TRUE,
-    base_method = base_method, filter_k = 0.975, filter_c = 0.05, filter_aq = -0.5,
+    # основные — видны пользователю: снег (t_melt NULL — равен t_thresh), выделение паводков, базис (filter_k, filter_c, filter_aq —
+    # для однопроходных фильтров, как в grwat)
+    mf = s$mf, t_thresh = s$t_thresh, t_melt = s$t_melt, sig_levels = 10, noise_k = 0, wave_h = 0.1,
+    base_method = base_method, filter_a = 0.925, filter_k = 0.975, filter_c = 0.05, filter_aq = -0.5,
+    # дополнительные — для исследований, в просмотрщике не показываются: результат меняют мало (params12/importance.csv)
+    snow_set = as.integer(snow_set), expand = expand, lag_k = 2, lag_days = 0, order_rule = TRUE,
     # константы
     noinput_frac = 0.1, NOINPUT_MAX = 5, spring_first_day = 60,
     SIGMA_MIN = 2, SIGMA_MAX = 40, NUM_SIGMAS = 60, GAP_MAX = 30, SEG_MIN = 90,
@@ -98,8 +104,11 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
     .tau = NULL, .fix_lxx = TRUE, .fix_match = TRUE, .spring_ms = TRUE,
     # весь сток получает генезис (v10); FALSE — как v9: порог дождя rain_sum_p и остаток Qunattr
     .all_genesis = TRUE, rain_sum_p = 5,
-    # правила v12, v11 или v10 (прежние — для тестов регрессии; v10: порог шума noise_k, лаг по подъёму от минимума Q)
-    .rules = "v12", noise_k = 35,
+    # правила v13, v12, v11 или v10 (прежние — для тестов регрессии; v10: порог шума — к расходу на пике, лаг по подъёму от минимума Q)
+    .rules = "v13",
+    # базис за сутки не падает ниже K · вчерашнего − C · средний расход года (v13; второе слагаемое — для рек, где расход доходит до нуля);
+    # метод Куделина: начало и конец половодья — во впадинах, где расход не больше этой доли пика
+    BASE_FALL_K = 0.95, BASE_FALL_C = 0.003, KUD_END = 0.25, KUD_VALLEY = 1.5,
     # быстрый сток фильтра базиса не меньше нуля в последнем проходе (v12); FALSE — как grwat::gr_baseflow и v11
     .base_pos = TRUE,
     # скрытый признак «t_melt следует за t_thresh» (набор 2 без явного t_melt): число, равное p$t_melt при создании
@@ -119,7 +128,7 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
     if ("base" %in% names(dots)) stop("параметр base удалён: базис — фильтр по всему ряду (предел роста B2c убран)")
     if ("event_level" %in% names(dots)) stop("параметр event_level удалён: сток делится по всем событиям; число событий задаёт wave_h")
     if (isTRUE(dots$.rules %in% c("v10", "v11"))) { p$.base_pos <- FALSE; p$NOINPUT_MAX <- Inf }     # умолчания v11
-    if (identical(dots$.rules, "v10")) { p$lag_k <- 1; p$lag_min <- 5 }                              # и v10
+    if (identical(dots$.rules, "v10")) { p$lag_k <- 1; p$lag_min <- 5; p$noise_k <- 35 }             # и v10
     bad <- setdiff(names(dots), names(p))
     if (length(bad)) stop("неизвестные параметры: ", paste(bad, collapse = ", "))
     if (length(dots)) p <- utils::modifyList(p, dots, keep.null = TRUE)
@@ -137,22 +146,23 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
     row("t_thresh", if (follow) "граница снег / дождь: при T <= t_thresh осадки копятся снегом, выше — идут дождём и снег тает (t_melt = t_thresh)"
         else sprintf("граница снег / дождь: при T <= t_thresh осадки копятся снегом, выше — идут дождём; снег тает при T > t_melt (%g °C)", p$t_melt), "°C",
         sprintf("%g (набор %d)%s", s$t_thresh, as.integer(snow_set), set_note(s$t_thresh, p$t_thresh)), U),
-    row("wave_h", "наименьший паводок: подъём над более высокой соседней впадиной >= wave_h * средний расход гидрологического года", NB, "0.1", U),
-    row("filter_a", "ровность базисного стока: параметр a фильтра (base_method lynehollick и chapman); больше — базис ниже и ровнее", NB, "0.925", U),
-    row("snow_set", "набор снега 1/2/3 (mf, t_thresh, t_melt)", "—", as.character(as.integer(snow_set)), X),
     row("t_melt", paste0("порог таяния: снег тает mf·(T − t_melt) при T > t_melt; не задан (NULL) — как в наборе (набор 2 — равен t_thresh и следует за ним), задан — свой порог",
                          if (follow) "; сейчас следует за t_thresh" else "; сейчас задан отдельно"), "°C",
         paste0(if (is.null(s$t_melt)) "NULL (= t_thresh)" else sprintf("%g (набор %d)", s$t_melt, as.integer(snow_set)),
-               if (follow) "" else if (is.null(s$t_melt) || p$t_melt != s$t_melt) sprintf("; задано %g", p$t_melt) else ""), X),
-    row("sig_levels", "значимость по масштабу: пик живёт не меньше стольких уровней σ (σmax/σmin >= 1.66 при 10)", "уровней σ", "10", X),
+               if (follow) "" else if (is.null(s$t_melt) || p$t_melt != s$t_melt) sprintf("; задано %g", p$t_melt) else ""), U),
+    row("sig_levels", "значимость по масштабу: пик живёт не меньше стольких уровней σ (σmax/σmin >= 1.66 при 10)", "уровней σ", "10", U),
+    row("noise_k", "порог шума: подъём над соседними впадинами >= noise_k * медиана |Q(t) - Q(t-1)| за гидрологический год; 0 - выключен", NB, "0", U),
+    row("wave_h", "наименьший паводок: подъём над более высокой соседней впадиной >= wave_h * средний расход гидрологического года", NB, "0.1", U),
+    row("base_method", "фильтр базиса (как grwat::gr_baseflow): lynehollick, chapman — параметр filter_a, 3 прохода; maxwell — filter_k; boughton — filter_k, filter_c; jakeman — filter_k, filter_c, filter_aq (один проход); kudelin — расчленение Куделина по событиям, без параметров", "—", "lynehollick", U),
+    row("filter_a", "ровность базисного стока: параметр a фильтра (base_method lynehollick и chapman); больше — базис ниже и ровнее", NB, "0.925", U),
+    row("filter_k", "коэффициент истощения базиса k (фильтры maxwell, boughton, jakeman)", NB, "0.975", U),
+    row("filter_c", "параметр C (фильтры boughton, jakeman): больше — базис выше", NB, "0.05", U),
+    row("filter_aq", "параметр aq (фильтр jakeman)", NB, "-0.5", U),
+    row("snow_set", "набор снега 1/2/3 (mf, t_thresh, t_melt)", "—", as.character(as.integer(snow_set)), X),
     row("expand", "раздвижение границ пиков нижнего уровня σ: qmin — до минимумов Q в соседних впадинах; lxx — до максимумов второй производной в соседних впадинах; none — без раздвижения (нули второй производной)", "—", "qmin", X),
     row("lag_k", "лаг талой воды: окно поступления талой воды продлевается назад от начала подъёма на lag_k его длин", NB, "2", X),
     row("lag_days", "лаг талой воды в сутках, один для всех событий; 0 — по длине подъёма (lag_k)", "сут", "0 (по подъёму)", X),
     row("order_rule", "правило порядка генезиса (после начала половодья оттепель -> половодье)", "—", "TRUE", X),
-    row("base_method", "фильтр базиса (как grwat::gr_baseflow): lynehollick, chapman — параметр filter_a, 3 прохода; maxwell — filter_k; boughton — filter_k, filter_c; jakeman — filter_k, filter_c, filter_aq (один проход)", "—", "lynehollick", X),
-    row("filter_k", "коэффициент истощения базиса k (фильтры maxwell, boughton, jakeman)", NB, "0.975", X),
-    row("filter_c", "параметр C (фильтры boughton, jakeman): больше — базис выше", NB, "0.05", X),
-    row("filter_aq", "параметр aq (фильтр jakeman)", NB, "-0.5", X),
     row("noinput_frac, NOINPUT_MAX", "«снег без воды»: на подъёме таяние + дождь < max(MELT_MIN, min(NOINPUT_MAX, noinput_frac * снегозапас)) — модель снега отстала, событие считается снеговым", "безразм., мм", "0.1, 5", K),
     row("spring_first_day", "с этого дня года подъём при снеге без воды в модели — половодье, раньше — оттепель", "день года", "60", K),
     row("SIGMA_MIN", "минимальный масштаб σ", "сут", "2", K), row("SIGMA_MAX", "максимальный масштаб σ", "сут", "40", K),
@@ -167,6 +177,9 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
     row("lag_min", "наименьший лаг талой воды по подъёму (как окно дождя)", "сут", "3", K),
     row("rise_f", "начало подъёма — последний день, когда Q выше минимума не больше чем на эту долю высоты подъёма", NB, "0.1", K),
     row("MIX_MIN", "смешанный генезис: доли меньше этой не выделяются", NB, "0.1", K), row("SOFT_LO..SOFT_HI", "мягкая зона по доле таяния ms", NB, "0.4–0.6", K),
+    row("BASE_FALL_K, BASE_FALL_C", "базис за сутки не падает ниже K * вчерашнего - C * средний расход года (кроме метода Куделина)", NB, "0.95, 0.003", K),
+    row("KUD_END", "метод Куделина: начало и конец половодья - впадины с расходом не больше этой доли пика", NB, "0.25", K),
+    row("KUD_VALLEY", "метод Куделина: впадина между паводками - межень, если расход в ней не больше этой доли прямой между соседними впадинами", NB, "1.5", K),
     row("FILTER_PASSES, FILTER_PAD", "проходы фильтра и отражение на краях", "—", "3, 30", K),
     row("LXX_EPS_REL, LXX_EPS_ABS", "ноль Lxx: |Lxx| <= max(REL * max|Lxx|, ABS * max|Q| * ||G''||_1)", NB, "1e-10, 1e-12", K),
     row("mean Q", "средний расход гидрологического года (для wave_h)", "м³/с", "—", "из ряда"))
@@ -183,13 +196,15 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
   num1("mf", 0); num1("t_thresh", -10, 10); if (!is.null(p$t_melt)) num1("t_melt", -10, 10); num1("sig_levels", 1, 59)
   num1("noise_k", 0); num1("filter_a", 0, 1); num1("noinput_frac", 0, 1); num1("rain_sum_p", 0)
   num1("wave_h", 0); num1("lag_days", 0, p$TAU_MAX); num1("NOINPUT_MAX", 0); num1("rise_f", 0, 1); num1("MIX_MIN", 0, 0.5)
-  if (length(p$.rules) != 1 || !p$.rules %in% c("v12", "v11", "v10")) stop("параметр .rules должен быть v12, v11 или v10", call. = FALSE)
+  if (length(p$.rules) != 1 || !p$.rules %in% c("v13", "v12", "v11", "v10")) stop("параметр .rules должен быть v13, v12, v11 или v10", call. = FALSE)
+  num1("BASE_FALL_K", 0.5, 1); num1("BASE_FALL_C", 0); num1("KUD_END", 0, 1); num1("KUD_VALLEY", 1)
   num1("spring_first_day", 1, 366)
   num1("filter_k", 0, 1); num1("filter_c", 0); num1("filter_aq", -1, 1)
   if (!is.character(p$base_method) || length(p$base_method) != 1 || !p$base_method %in% .ssf_base_methods())
     stop("параметр base_method должен быть одним из: ", paste(.ssf_base_methods(), collapse = ", "), call. = FALSE)
   if (!is.character(p$expand) || length(p$expand) != 1 || !p$expand %in% .ssf_expand_modes())
     stop("параметр expand должен быть одним из: ", paste(.ssf_expand_modes(), collapse = ", "), call. = FALSE)
+  if (p$base_method == "kudelin" && p$expand != "qmin") stop("метод Куделина (base_method = \"kudelin\") работает только при expand = \"qmin\"", call. = FALSE)
   if (!is.logical(p$order_rule) || length(p$order_rule) != 1 || is.na(p$order_rule))
     stop("параметр order_rule должен быть TRUE или FALSE", call. = FALSE)
   v <- p$lag_k
@@ -250,16 +265,18 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
   if (padding <= 0) return(q)
   c(rev(q[2:(padding + 1)]), q, rev(q[(n - padding):(n - 1)]))
 }
+# init0 (v13): каждый проход начинается с нулевого быстрого стока. В grwat он начинается со всего расхода, и в первые и последние 1-2 месяца
+# ряда базис занижен даже при постоянном расходе (на треть).
 # nonneg: в последнем проходе быстрый сток не бывает меньше нуля. В grwat::gr_baseflow этого условия нет: на долгом спаде быстрый
 # сток накапливает «минус», и в начале следующего паводка базис повторяет расход — скачок (Протва, 22.05.2008). Условие только в
 # последнем проходе: во всех трёх оно заметно занижает базис (params12/base_variants.R).
-.ssf_bf_recursive <- function(q, a, padding, passes, method, nonneg = FALSE) {
+.ssf_bf_recursive <- function(q, a, padding, passes, method, nonneg = FALSE, init0 = FALSE) {
   Q <- .ssf_bf_pad(q, padding); n <- length(Q); Qf <- numeric(n)
   b0 <- 1L; b1 <- n; delta <- 1L
   c1 <- if (method == "lynehollick") a else (3 * a - 1) / (3 - a)
   for (pass in seq_len(passes)) {
     pos <- nonneg && pass == passes
-    Qf[b0] <- if (pos) 0 else Q[b0]; Qb <- numeric(n); if (pos) Qb[b0] <- Q[b0]
+    Qf[b0] <- if (pos || init0) 0 else Q[b0]; Qb <- numeric(n); if (pos || init0) Qb[b0] <- Q[b0]
     if (n > 1) for (i in seq(b0 + delta, b1, by = delta)) {
       j <- i - delta
       Qf[i] <- if (method == "lynehollick") c1 * Qf[j] + 0.5 * (Q[i] - Q[j]) * (1 + a)
@@ -285,14 +302,14 @@ ssf_params <- function(snow_set = 2, ..., base_method = "lynehollick", expand = 
 }
 # Ряд режется на куски без NA; каждый кусок фильтруется отдельно (как grwat)
 .ssf_lh_filter <- function(Q, a = 0.925, k = 0.975, C = 0.05, aq = -0.5, passes = 3, padding = 30,
-                           method = "lynehollick", nonneg = FALSE) {
+                           method = "lynehollick", nonneg = FALSE, init0 = FALSE) {
   method <- match.arg(method, .ssf_base_methods())
   out <- as.numeric(Q); r <- rle(!is.na(out))
   ends <- cumsum(r$lengths); starts <- ends - r$lengths + 1
   for (s in which(r$values)) {
     idx <- starts[s]:ends[s]; q <- out[idx]
     pad <- min(as.integer(padding), max(length(q) - 2L, 0L))
-    out[idx] <- if (method %in% c("lynehollick", "chapman")) .ssf_bf_recursive(q, a, pad, passes, method, nonneg)
+    out[idx] <- if (method %in% c("lynehollick", "chapman")) .ssf_bf_recursive(q, a, pad, passes, method, nonneg, init0)
                 else .ssf_bf_singlepass(q, k, C, aq, pad, method)
   }
   out
@@ -615,10 +632,11 @@ ssf_tree <- function(Q, params = ssf_params()) {
   tree$levels <- round(tree$persistence / dl, 6)
   pass <- tree$levels >= p$sig_levels - 1e-6
   tree$is_significant <- !pk | (pass & tree$extremum_Q > q_floor)
-  if (p$.rules != "v10") {                          # высота волны над более высокой из соседних впадин
+  if (p$.rules != "v10") {                          # высота волны над более высокой из соседних впадин; v13 — и порог шума
     qm <- vapply(seq_along(acc$start), function(k) mean(qt[acc$start[k]:acc$end[k]], na.rm = TRUE), 0)
     tree$height <- qt[tree$peak_day] - pmax(qt[a], qt[b])
-    tree$is_significant <- !pk | (pass & tree$height > 0 & tree$height >= p$wave_h * qm[tree$ay])
+    tree$is_significant <- !pk | (pass & tree$height > 0 & tree$height >= p$wave_h * qm[tree$ay] &
+                                     (p$.rules != "v13" | tree$height >= q_floor))
   }
   tree$is_significant[is.na(tree$is_significant)] <- FALSE
   tree
@@ -881,12 +899,69 @@ ssf_events <- function(tree, df, snow, params = ssf_params()) {
 
 # --- Базис ----------------------------------------------------------------------------------------
 # Базис по кускам ряда (NA вне кусков): фильтр base_method по всему ряду расхода (куски без NA), интерполированный в пропусках.
-# От событий и их границ не зависит.
-ssf_baseflow <- function(Q, params = ssf_params()) {
+# От событий и их границ не зависит (кроме метода Куделина — .ssf_kudelin). qm — средний расход года на каждый день (NULL — среднее ряда).
+# v13: подземное питание не иссякает так быстро, как спадает паводок. Фильтр этого не знает: на спаде кривая упирается в расход и падает вместе
+# с ним (на треть за три дня). .ssf_limit_fall обратным проходом опускает кривую заранее, чтобы к впадине она подходила плавно.
+.ssf_limit_fall <- function(b, k, add) {
+  n <- length(b); if (n > 1) for (i in (n - 1L):1L) { m <- b[i + 1L] / k + add[i]; if (b[i] > m) b[i] <- m }
+  b
+}
+ssf_baseflow <- function(Q, params = ssf_params(), qm = NULL) {
   p <- params; Q <- as.numeric(Q); bt <- rep(NA_real_, length(Q))
+  if (p$base_method == "kudelin") stop("метод Куделина строится по событиям: базис — в результате ssf_separate()", call. = FALSE)
+  if (is.null(qm)) qm <- rep(mean(Q, na.rm = TRUE), length(Q))
+  qm[!is.finite(qm)] <- 0
   qf <- .ssf_lh_filter(Q, a = p$filter_a, k = p$filter_k, C = p$filter_c, aq = p$filter_aq, passes = p$FILTER_PASSES,
-                       padding = p$FILTER_PAD, method = p$base_method, nonneg = isTRUE(p$.base_pos))
-  for (s in .ssf_segments(Q, p)) { i <- s[1]:s[2]; bt[i] <- .ssf_fill_gaps(qf[i]) }
+                       padding = p$FILTER_PAD, method = p$base_method, nonneg = isTRUE(p$.base_pos), init0 = p$.rules == "v13")
+  for (s in .ssf_segments(Q, p)) {
+    i <- s[1]:s[2]; bt[i] <- .ssf_fill_gaps(qf[i])
+    if (p$.rules == "v13" && p$BASE_FALL_K < 1) bt[i] <- .ssf_limit_fall(pmin(bt[i], .ssf_fill_gaps(Q[i])), p$BASE_FALL_K, p$BASE_FALL_C * qm[i])
+  }
+  bt
+}
+# Расчленение Б. И. Куделина (1960), как в grwat (filter = "kudelin"): в межень (вне событий) подземный сток равен расходу; под паводком —
+# прямая от начала до конца верхнего события (высокая впадина между двумя паводками меженью не считается), а если прямая пересекает
+# гидрограф — ломаная через нижние впадины (нижняя выпуклая оболочка);
+# в половодье из-за подпора — прямая от расхода в день начала до нуля в день пика и обратно до расхода в день конца.
+# Начало и конец половодья — ближайшие к снеговым событиям года впадины с расходом не больше KUD_END от пика (нет таких — самая низкая впадина).
+.ssf_lower_hull <- function(q) {
+  n <- length(q); if (n < 3) return(q)
+  h <- integer(n); m <- 0L
+  for (i in seq_len(n)) {
+    while (m > 1 && (q[h[m]] - q[h[m - 1L]]) * (i - h[m]) >= (q[i] - q[h[m]]) * (h[m] - h[m - 1L])) m <- m - 1L
+    m <- m + 1L; h[m] <- i
+  }
+  stats::approx(h[seq_len(m)], q[h[seq_len(m)]], seq_len(n))$y
+}
+.ssf_kudelin <- function(qt, segs, events, acc, p) {
+  n <- length(qt); bt <- rep(NA_real_, n); for (s in segs) bt[s[1]:s[2]] <- qt[s[1]:s[2]]
+  if (is.null(events) || !nrow(events)) return(bt)
+  leaf <- events[events$leaf, ]; top <- events[events$top, ]; V <- sort(unique(c(leaf$xmin, leaf$xmax)))
+  cov <- rep(FALSE, n); for (j in seq_len(nrow(events))) cov[events$xmin[j]:events$xmax[j]] <- TRUE
+  run <- cumsum(c(TRUE, diff(cov) != 0)); fl <- NULL                                   # непрерывные цепочки событий
+  sp <- leaf[leaf$col %in% "Qspri", ]
+  for (e in split(sp, acc$id[sp$peak_day])) {
+    a <- min(e$xmin); b <- max(e$xmax); tp <- e$peak_day[which.max(qt[e$peak_day])]; lim <- p$KUD_END * qt[tp]
+    v <- V[run[V] == run[a] & V <= a]; a <- if (any(qt[v] <= lim)) max(v[qt[v] <= lim]) else v[which.min(qt[v])]
+    v <- V[run[V] == run[b] & V >= b]; b <- if (any(qt[v] <= lim)) min(v[qt[v] <= lim]) else v[which.min(qt[v])]
+    fl <- rbind(fl, c(a, tp, b))
+  }
+  inf <- rep(FALSE, n)
+  for (j in seq_len(NROW(fl))) {
+    f <- fl[j, ]; if (f[1] >= f[2] || f[2] >= f[3]) next
+    d <- f[1]:f[3]; bt[d] <- pmin(qt[d], stats::approx(f, c(qt[f[1]], 0, qt[f[3]]), d)$y); if (length(d) > 2) inf[d[-c(1, length(d))]] <- TRUE
+  }
+  d <- which(cov & !inf); J0 <- sort(unique(c(top$xmin, top$xmax)))                    # события вне половодья: цепочки от межени до межени
+  for (z in split(d, cumsum(c(TRUE, diff(d) != 1)))) {
+    a <- z[1]; b <- z[length(z)]; J <- c(a, J0[J0 > a & J0 < b], b)
+    # высокая впадина между двумя паводками — не межень: расход в ней больше KUD_VALLEY · прямая между соседними опорными впадинами
+    while (length(J) > 2) {
+      i <- 2:(length(J) - 1); x <- qt[J[i]] / pmax(1e-12, qt[J[i - 1]] + (qt[J[i + 1]] - qt[J[i - 1]]) * (J[i] - J[i - 1]) / (J[i + 1] - J[i - 1]))
+      if (max(x) <= p$KUD_VALLEY) break
+      J <- J[-i[which.max(x)]]
+    }
+    for (i in seq_len(length(J) - 1L)) { k <- J[i]:J[i + 1L]; bt[k] <- pmin(bt[k], .ssf_lower_hull(qt[k])) }
+  }
   bt
 }
 
@@ -992,7 +1067,7 @@ ssf_baseflow <- function(Q, params = ssf_params()) {
 #   новый подъём не ниже порога паводка (wave_h · средний расход года) получает генезис по снегу и сезону, как событие «снег без
 #   воды» (label_of: снег есть — таяние, нет — дождь; модель воды не дала, но паводок был). Подъём — над бо́льшим из двух
 #   предыдущих дней: однодневный провал расхода (ошибка ряда, ледостав) — не начало паводка;
-#   в базисе остаются только колебания межени ниже порога.
+#   в базисе остаются только колебания межени ниже порога. v13: и они получают генезис по снегу и сезону — базис всегда кривая метода.
 .ssf_year_mean <- function(Q, acc) vapply(seq_along(acc$start), function(k) mean(Q[acc$start[k]:acc$end[k]], na.rm = TRUE), 0)[acc$id]
 .ssf_join_waves <- function(d, a, b, g, u, Q, events, seg, col, lab, thr) {
   day <- col[g]; own <- rep(NA_integer_, length(d)); n <- length(Q); E <- which(events$leaf & !is.na(events$col))
@@ -1020,8 +1095,9 @@ ssf_baseflow <- function(Q, params = ssf_params()) {
     col <- unname(G2C[W$label_of(W$ms >= p$THAW_MELT_SHARE)])
     lab <- col; col[W$mr + W$rr < p$MELT_MIN] <- "Qbase"
     day <- col[g]; tid <- rep(NA_integer_, length(i))
-    if (p$.rules == "v12") {
+    if (p$.rules %in% c("v12", "v13")) {
       z <- .ssf_join_waves(i, a, b, g, u, Q, events, seg, col, lab, p$wave_h * .ssf_year_mean(Q, acc)); day <- z$col; tid <- z$tid
+      if (p$.rules == "v13") { k <- day == "Qbase"; day[k] <- lab[g[k]] }
       g2 <- cumsum(c(TRUE, diff(g) != 0 | day[-1] != day[-length(day)] | diff(ifelse(is.na(tid), 0L, tid)) != 0)); f <- !duplicated(g2); w <- g[f]      # волны — по дням с одним генезисом
       a <- i[f]; b <- i[!duplicated(g2, fromLast = TRUE)]; pk <- a + vapply(seq_along(a), function(j) which.max(Q[a[j]:b[j]]), 0L) - 1L
       col <- day[f]; tid1 <- tid[f]; W <- lapply(W[c("ms", "tau", "mr", "rr")], function(x) x[w])
@@ -1029,7 +1105,7 @@ ssf_baseflow <- function(Q, params = ssf_params()) {
     k <- cbind(i, match(day, colnames(M))); M[k] <- M[k] + u[i]
     # таблица мелких волн: границы, пик, вода на подъёме и генезис (attr(events, "waves"); только v11)
     if (p$.rules != "v10") attr(M, "waves") <- data.frame(xmin = a, peak_day = pk, xmax = b, col = col, ms = W$ms, lag = W$tau, melt_rise = W$mr, rain_rise = W$rr)
-    if (p$.rules == "v12") attr(M, "waves")$tid <- tid1       # событие, частью которого стала волна (NA — отдельная волна)
+    if (p$.rules %in% c("v12", "v13")) attr(M, "waves")$tid <- tid1       # событие, частью которого стала волна (NA — отдельная волна)
   }
   M[!is.na(M[, "Qunattr"]), "Qunattr"] <- 0
   M
@@ -1083,7 +1159,7 @@ ssf_separate <- function(df, params = ssf_params()) {
     events <- ssf_events(tree, df, snow, p)
     tau <- attr(events, "tau"); ss <- attr(events, "seasons"); acc <- attr(events, "acc"); E <- attr(events, "E")
     t_on_year <- attr(events, "t_on_year")
-    BT <- ssf_baseflow(df$Q, p)
+    BT <- if (p$base_method == "kudelin") .ssf_kudelin(qt, segs, events, acc, p) else ssf_baseflow(df$Q, p, .ssf_year_mean(df$Q, acc))
     cut <- ss$end[acc$id[events$peak_day]] + events$lag     # защита половодья: сход снега + L события
     ev_all <- data.frame(tid = events$tid, xmin = events$xmin, xmax = events$xmax, ymin = events$sigma_min,
                          seg = events$seg, cut = cut, col = events$col, w_keep = events$w_keep, alt = events$alt,
