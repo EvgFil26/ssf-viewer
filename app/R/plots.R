@@ -120,7 +120,7 @@ vw_plot_hydro <- function(r, win, ann = NULL, prev = NULL, height_px = 420, widt
   if (!is.null(ev) && nrow(ev)) {
     ev$comp <- VW_GEN2COMP[ev$genesis]
     ev$y1 <- -(8 + ev$depth * (row_px + gap_px)) * u; ev$y0 <- ev$y1 - row_px * u
-    ev$x0 <- pmax(ev$start, win[1]) - 0.5; ev$x1 <- pmin(ev$end, win[2]) + 0.5
+    ev[c("x0", "x1")] <- vw_span(ev$start, ev$end, win)
     g <- g + ggplot2::geom_rect(ggplot2::aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1, fill = comp), data = ev,
                                 colour = "white", linewidth = vw_lw(1), inherit.aes = FALSE)
     pk <- ev[ev$peak >= win[1] & ev$peak <= win[2], ]
@@ -262,16 +262,19 @@ vw_plot_meteo <- function(r, win) {
     patchwork::plot_annotation(theme = ggplot2::theme(plot.margin = ggplot2::margin(0, 0, 0, 0)))
 }
 
+# Края отрезка события на оси времени. Соседние события делят день впадины (конец одного — начало другого), поэтому край —
+# середина этого дня: отрезки стоят вплотную и не накладываются. Событие, выходящее за окно, рисуется до края окна.
+vw_span <- function(start, end, win) list(pmax(start, win[1] - 0.5), pmin(end, win[2] + 0.5))
+
 # --- дерево Уиткина --------------------------------------------------------------------------------------
 vw_plot_tree <- function(r, win) {
   tr <- r$tree; d0 <- r$daily$Date[1]
   g <- ggplot2::ggplot()
   if (!is.null(tr) && nrow(tr)) {
-    t <- data.frame(x0 = d0 + (tr$xmin - 1) - 0.5, x1 = d0 + (tr$xmax - 1) + 0.5, y0 = tr$ymin, y1 = tr$ymax,
+    t <- data.frame(x0 = d0 + (tr$xmin - 1), x1 = d0 + (tr$xmax - 1), y0 = tr$ymin, y1 = tr$ymax,
                     type = tr$type, sig = tr$is_significant & tr$type == "Peak", gen = tr$genesis)
-    t <- t[t$x1 >= win[1] & t$x0 <= win[2], ]
+    t <- t[t$x1 >= win[1] & t$x0 <= win[2], ]; t[c("x0", "x1")] <- vw_span(t$x0, t$x1, win)
     t$comp <- ifelse(t$sig, VW_GEN2COMP[t$gen], NA)
-    t$x0 <- pmax(t$x0, win[1] - 0.5); t$x1 <- pmin(t$x1, win[2] + 0.5)
     t$y0 <- pmax(t$y0, 2); t$y1 <- pmin(t$y1, 43)
     pk <- t$type == "Peak"
     g <- g + ggplot2::geom_rect(ggplot2::aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1), data = t[!pk, ],
