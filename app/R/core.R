@@ -10,7 +10,7 @@ VW_COL     <- c(Qbase = "#C9B79C", Qspri = "#4C8BC9", Qrain = "#3BA272", Qthaw =
 VW_INK <- "#16283A"; VW_INK2 <- "#5B6876"; VW_LINE <- "#D3DAE0"; VW_BG <- "#EEF1F3"; VW_MARK <- "#F2C200"
 VW_MARK_TXT <- "#6B5600"
 VW_METEO_COL <- c(temp = "#B03A2E", solid = "#A8D5E8", liquid = "#2F5D8A", snow = "#BFD7EA")
-VW_GEN2COMP <- c("Snowmelt Flood" = "Qspri", "Rainfall Flood" = "Qrain", "Winter Thaw (Early)" = "Qthaw",
+VW_GEN2COMP <- c("Baseflow" = "Qbase", "Snowmelt Flood" = "Qspri", "Rainfall Flood" = "Qrain", "Winter Thaw (Early)" = "Qthaw",
                  "Winter Thaw (Late)" = "Qthaw")
 VW_GEN_LETTER <- c("Snowmelt Flood" = "П", "Rainfall Flood" = "Д", "Winter Thaw (Early)" = "О",
                    "Winter Thaw (Late)" = "О")
